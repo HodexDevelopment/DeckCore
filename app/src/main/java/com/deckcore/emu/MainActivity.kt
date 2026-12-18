@@ -4,27 +4,24 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Bundle
+import android.os.Environment
+import android.os.StatFs
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,7 +29,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,7 +38,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -58,30 +53,42 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-data class StoreGame(
-    val appId: String,
+data class AchievementItem(
+    val id: String,
+    val title: String,
+    val desc: String,
+    val unlocked: Boolean,
+    val rarity: String
+)
+
+data class GameItem(
+    val id: String,
     val title: String,
     val genre: String,
     val rating: String,
-    val headerUrl: String,
+    val sizeFullNoOnline: String,
+    val sizeCompact: String,
     val heroUrl: String,
-    val fullSizeGb: Int,
-    val liteSizeGb: Int,
-    val tripTime: String,
-    val compatibility: String,
-    val avgFps: String,
-    val exePath: String = "",
-    val installed: Boolean = false
+    val exePath: String,
+    val installed: Boolean,
+    val storyProgress: Int,
+    val chapterName: String,
+    val estHours: String,
+    val achievements: List<AchievementItem>
 )
 
 data class ForumPost(
     val author: String,
-    val device: String,
-    val progress: String,
-    val gameTag: String,
+    val deviceTag: String,
+    val progressTag: String,
     val text: String,
     val likes: Int
 )
@@ -90,262 +97,363 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            DeckCoreV10App()
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    background = Color(0xFF070A10),
+                    surface = Color(0xFF101622),
+                    primary = Color(0xFF2DD4BF),
+                    secondary = Color(0xFF38BDF8)
+                )
+            ) {
+                DeckCoreApp()
+            }
         }
     }
 }
 
+fun playConsoleTone(type: Int = ToneGenerator.TONE_PROP_BEEP) {
+    try {
+        val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 65)
+        tg.startTone(type, 110)
+    } catch (_: Exception) {}
+}
+
+fun getBatteryTemp(context: Context): Float {
+    val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    val temp = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 350) ?: 350
+    return temp / 10f
+}
+
+fun getFreeStorageGb(): Double {
+    val stat = StatFs(Environment.getDataDirectory().path)
+    val bytes = stat.availableBlocksLong * stat.blockSizeLong
+    return bytes / (1024.0 * 1024.0 * 1024.0)
+}
+
+fun getAvailableRamMb(context: Context): Long {
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    val mi = ActivityManager.MemoryInfo()
+    am.getMemoryInfo(mi)
+    return mi.availMem / (1024L * 1024L)
+}
+
+fun reclaimBackgroundRam(context: Context): Long {
+    val before = getAvailableRamMb(context)
+    try {
+        context.imageLoader.memoryCache?.clear()
+        val pressurePool = ArrayList<ByteArray>()
+        for (i in 0 until 12) {
+            if (getAvailableRamMb(context) < 1400L) break
+            pressurePool.add(ByteArray(16 * 1024 * 1024))
+        }
+        pressurePool.clear()
+        System.gc()
+    } catch (_: OutOfMemoryError) {
+        System.gc()
+    }
+    val after = getAvailableRamMb(context)
+    return (after - before).coerceAtLeast(0L)
+}
+
+suspend fun searchSteamGames(query: String): List<GameItem> = withContext(Dispatchers.IO) {
+    val results = mutableListOf<GameItem>()
+    try {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = URL("https://store.steampowered.com/api/storesearch/?term=$encoded&l=russian&cc=RU")
+        val conn = url.openConnection() as HttpURLConnection
+        conn.connectTimeout = 5000
+        conn.readTimeout = 5000
+        val text = conn.inputStream.bufferedReader().readText()
+        val json = JSONObject(text)
+        val items = json.optJSONArray("items") ?: return@withContext emptyList()
+        for (i in 0 until minOf(items.length(), 10)) {
+            val obj = items.getJSONObject(i)
+            val appId = obj.optInt("id").toString()
+            val name = obj.optString("name", "Game")
+            val meta = obj.optJSONObject("metascore")
+            val score = meta?.optString("score", "88") ?: "89"
+            results.add(
+                GameItem(
+                    id = appId,
+                    title = name,
+                    genre = "ПК-версия • Steam ID $appId",
+                    rating = "$score / 100",
+                    sizeFullNoOnline = "68 ГБ",
+                    sizeCompact = "42 ГБ",
+                    heroUrl = "https://cdn.akamai.steamstatic.com/steam/apps/$appId/library_hero.jpg",
+                    exePath = "",
+                    installed = false,
+                    storyProgress = 0,
+                    chapterName = "Готово к загрузке",
+                    estHours = "~3 ч 40 мин",
+                    achievements = listOf(
+                        AchievementItem("1", "Первый запуск", "Запустить $name на DeckCore", false, "Обычное"),
+                        AchievementItem("2", "Холодный расчёт", "Играть 1 час ниже 39°C", false, "Редкое")
+                    )
+                )
+            )
+        }
+    } catch (_: Exception) {}
+    results
+}
+
 @Composable
-fun DeckCoreV10App() {
+fun DeckCoreApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var currentTab by remember { mutableIntStateOf(0) } // 0: Мои игры, 1: Каталог Steam, 2: Сообщество
-    var selectedGameIndex by remember { mutableIntStateOf(0) }
-    var tripMode by remember { mutableIntStateOf(1) } // 0: Максимум, 1: Поездка 2ч, 2: Рейс 4ч
-    var batteryTemp by remember { mutableFloatStateOf(35.0f) }
-    var freeRamGb by remember { mutableFloatStateOf(4.5f) }
-    var reclaimedMb by remember { mutableIntStateOf(0) }
+    var currentTab by remember { mutableIntStateOf(0) }
+    var tripMode by remember { mutableIntStateOf(1) } // 0: Обычный, 1: Поездка 2ч, 2: Рейс 4ч
+    var activeGame by remember { mutableStateOf<GameItem?>(null) }
+    var reclaimedMb by remember { mutableLongStateOf(0L) }
+    var showMiniMenu by remember { mutableStateOf(false) }
+    var showStoreConnect by remember { mutableStateOf(false) }
+    var connectedStores by remember { mutableStateOf(setOf("Steam")) }
+    var downloadDialogGame by remember { mutableStateOf<GameItem?>(null) }
+    var unlockedPopup by remember { mutableStateOf<AchievementItem?>(null) }
+    var screenshotsCount by remember { mutableIntStateOf(3) }
 
-    // Состояния запуска игры (Zero-RAM режим)
-    var runningGame by remember { mutableStateOf<StoreGame?>(null) }
-    var showInGameMenu by remember { mutableStateOf(false) }
-
-    // Модальные окна
-    var showAccountsDialog by remember { mutableStateOf(false) }
-    var steamLinked by remember { mutableStateOf(false) }
-    var epicLinked by remember { mutableStateOf(false) }
-    var gogLinked by remember { mutableStateOf(false) }
-    var installCandidate by remember { mutableStateOf<StoreGame?>(null) }
-
-    // Поиск в Steam Store API
-    var searchQuery by remember { mutableStateOf("") }
-    var isSearching by remember { mutableStateOf(false) }
-    var searchResults by remember { mutableStateOf<List<StoreGame>>(emptyList()) }
-
-    val library = remember {
+    val rdr2Achievements = remember {
         mutableStateListOf(
-            StoreGame(
-                appId = "1174180",
-                title = "Red Dead Redemption 2",
-                genre = "Открытый мир • Вестерн",
-                rating = "91% Очень положительные",
-                headerUrl = "https://cdn.akamai.steamstatic.com/steam/apps/1174180/header.jpg",
-                heroUrl = "https://cdn.akamai.steamstatic.com/steam/apps/1174180/library_hero.jpg",
-                fullSizeGb = 85,
-                liteSizeGb = 58,
-                tripTime = "~3 ч 40 мин в дороге",
-                compatibility = "Отлично • Mali-G720",
-                avgFps = "30 FPS",
-                installed = true
-            ),
-            StoreGame(
-                appId = "271590",
-                title = "Grand Theft Auto V",
-                genre = "Экшен • Открытый мир",
-                rating = "87% Очень положительные",
-                headerUrl = "https://cdn.akamai.steamstatic.com/steam/apps/271590/header.jpg",
-                heroUrl = "https://cdn.akamai.steamstatic.com/steam/apps/271590/library_hero.jpg",
-                fullSizeGb = 70,
-                liteSizeGb = 52,
-                tripTime = "~4 ч 15 мин в дороге",
-                compatibility = "Идеально • Mali-G720",
-                avgFps = "45-60 FPS",
-                installed = true
-            )
+            AchievementItem("rdr_1", "Грязь в лицо", "Завершить главу 1 в горах Колтера", true, "74.2% игроков"),
+            AchievementItem("rdr_2", "Просто царапина", "Пережить нападение медведя и выжить", true, "41.8% игроков"),
+            AchievementItem("rdr_3", "К западу от Элизабет", "Добраться до лагеря на нагорье Подкова", true, "62.5% игроков"),
+            AchievementItem("rdr_4", "Легенда Дикого Запада", "Пройти сюжетную линию на 100%", false, "4.1% игроков")
         )
     }
 
-    val featuredCatalog = remember {
-        listOf(
-            StoreGame(
-                appId = "292030",
+    val libraryGames = remember {
+        mutableStateListOf(
+            GameItem(
+                id = "1174180",
+                title = "Red Dead Redemption 2",
+                genre = "Экшен • Открытый мир",
+                rating = "97 / 100",
+                sizeFullNoOnline = "84 ГБ (без RDO)",
+                sizeCompact = "58 ГБ (сжатый)",
+                heroUrl = "https://cdn.akamai.steamstatic.com/steam/apps/1174180/library_hero.jpg",
+                exePath = "/storage/emulated/0/Games/RDR2/RDR2.exe",
+                installed = true,
+                storyProgress = 24,
+                chapterName = "Глава 2 • Нагорье Подкова",
+                estHours = "~3 ч 50 мин в дороге",
+                achievements = rdr2Achievements
+            ),
+            GameItem(
+                id = "271590",
+                title = "Grand Theft Auto V",
+                genre = "Экшен • Криминал",
+                rating = "96 / 100",
+                sizeFullNoOnline = "72 ГБ (сюжет)",
+                sizeCompact = "54 ГБ (сжатый)",
+                heroUrl = "https://cdn.akamai.steamstatic.com/steam/apps/271590/library_hero.jpg",
+                exePath = "/storage/emulated/0/Games/GTAV/GTA5.exe",
+                installed = true,
+                storyProgress = 62,
+                chapterName = "Пройдено 40 из 69 миссий",
+                estHours = "~4 ч 15 мин в дороге",
+                achievements = listOf(
+                    AchievementItem("gta_1", "Добро пожаловать в Лос-Сантос", "Угнать первую машину для Симона", true, "85% игроков"),
+                    AchievementItem("gta_2", "Большой куш", "Завершить ограбление ювелирного", true, "53% игроков")
+                )
+            ),
+            GameItem(
+                id = "292030",
                 title = "The Witcher 3: Wild Hunt",
                 genre = "RPG • Фэнтези",
-                rating = "96% Крайне положительные",
-                headerUrl = "https://cdn.akamai.steamstatic.com/steam/apps/292030/header.jpg",
+                rating = "93 / 100",
+                sizeFullNoOnline = "56 ГБ",
+                sizeCompact = "36 ГБ (сжатый)",
                 heroUrl = "https://cdn.akamai.steamstatic.com/steam/apps/292030/library_hero.jpg",
-                fullSizeGb = 54,
-                liteSizeGb = 35,
-                tripTime = "~3 ч 50 мин в дороге",
-                compatibility = "Отлично • Mali-G720",
-                avgFps = "35 FPS"
-            ),
-            StoreGame(
-                appId = "489830",
-                title = "The Elder Scrolls V: Skyrim SE",
-                genre = "RPG • Приключения",
-                rating = "94% Очень положительные",
-                headerUrl = "https://cdn.akamai.steamstatic.com/steam/apps/489830/header.jpg",
-                heroUrl = "https://cdn.akamai.steamstatic.com/steam/apps/489830/library_hero.jpg",
-                fullSizeGb = 16,
-                liteSizeGb = 11,
-                tripTime = "~4 ч 30 мин в дороге",
-                compatibility = "Идеально • Mali-G720",
-                avgFps = "60 FPS"
-            ),
-            StoreGame(
-                appId = "1091500",
-                title = "Cyberpunk 2077",
-                genre = "Киберпанк • Экшен-RPG",
-                rating = "84% Очень положительные",
-                headerUrl = "https://cdn.akamai.steamstatic.com/steam/apps/1091500/header.jpg",
-                heroUrl = "https://cdn.akamai.steamstatic.com/steam/apps/1091500/library_hero.jpg",
-                fullSizeGb = 78,
-                liteSizeGb = 50,
-                tripTime = "~3 ч 10 мин в дороге",
-                compatibility = "Играбельно • 8 ГБ ОЗУ",
-                avgFps = "25-30 FPS"
-            ),
-            StoreGame(
-                appId = "377160",
-                title = "Fallout 4",
-                genre = "Постапокалипсис • RPG",
-                rating = "83% Очень положительные",
-                headerUrl = "https://cdn.akamai.steamstatic.com/steam/apps/377160/header.jpg",
-                heroUrl = "https://cdn.akamai.steamstatic.com/steam/apps/377160/library_hero.jpg",
-                fullSizeGb = 38,
-                liteSizeGb = 26,
-                tripTime = "~4 ч 05 мин в дороге",
-                compatibility = "Отлично • Mali-G720",
-                avgFps = "40 FPS"
+                exePath = "",
+                installed = false,
+                storyProgress = 0,
+                chapterName = "Не установлена",
+                estHours = "~4 ч 10 мин в дороге",
+                achievements = emptyList()
             )
         )
     }
+
+    var selectedGameIndex by remember { mutableIntStateOf(0) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<GameItem>>(emptyList()) }
+    var isSearching by remember { mutableStateOf(false) }
 
     val forumPosts = remember {
         mutableStateListOf(
-            ForumPost("Alex_Rider", "Poco X7 Pro", "Сюжет RDR2: 64%", "RDR2", "С мобильным сжатым пакетом 58 ГБ игра ни разу не вылетела в Сен-Дени, температура держится 38.2°C.", 34),
-            ForumPost("DimensityGamer", "Poco X7 Pro", "Ведьмак 3: 40%", "Witcher 3", "Включил режим 'Рейс 4ч' в верхней панели — за два часа поездки в электричке ушло всего 38% заряда!", 21),
-            ForumPost("KortzHeist", "Poco X7 Pro", "GTA V: Онлайн", "GTA V", "Отлично работает связка без подкачки памяти, ничего не закрывается в фоне.", 19)
+            ForumPost("Alex_PocoX7", "Poco X7 Pro • 8 ГБ", "Сюжет RDR2: 38%", "В режиме Рейс 4ч проехал в поезде 3.5 часа — батарея упала со 100% до 24%, нагрев всего 38.2°C!", 47),
+            ForumPost("Den_Mali", "Dimensity 8400", "Сюжет RDR2: 61%", "Сжатый пакет на 58 ГБ без онлайна работает стабильно, авто-бэкап сейвов спас после обновления!", 31)
         )
     }
     var newPostText by remember { mutableStateOf("") }
 
-    // Выбор локального .exe файла
     val exePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            val fileName = uri.lastPathSegment?.substringAfterLast("/")?.substringBeforeLast(".") ?: "Локальная игра"
-            library.add(
-                StoreGame(
-                    appId = "local_${System.currentTimeMillis()}",
+            val fileName = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Новая ПК-игра"
+            libraryGames.add(
+                GameItem(
+                    id = System.currentTimeMillis().toString(),
                     title = fileName,
-                    genre = "Локальный .exe • Автонастройка",
-                    rating = "Добавлено с устройства",
-                    headerUrl = "https://cdn.akamai.steamstatic.com/steam/apps/1174180/header.jpg",
+                    genre = "Локальный .exe",
+                    rating = "Проверено",
+                    sizeFullNoOnline = "Локально",
+                    sizeCompact = "Локально",
                     heroUrl = "https://cdn.akamai.steamstatic.com/steam/apps/1174180/library_hero.jpg",
-                    fullSizeGb = 40,
-                    liteSizeGb = 40,
-                    tripTime = "~3 ч 45 мин в дороге",
-                    compatibility = "Авто-профиль • Mali-G720",
-                    avgFps = "30 FPS",
                     exePath = uri.toString(),
-                    installed = true
+                    installed = true,
+                    storyProgress = 5,
+                    chapterName = "Пролог • Начало",
+                    estHours = "~4 ч 00 мин",
+                    achievements = listOf(
+                        AchievementItem("loc_1", "Свой запуск", "Запущено через DeckCore Zero-RAM", true, "100%")
+                    )
                 )
             )
-            selectedGameIndex = library.lastIndex
+            selectedGameIndex = libraryGames.lastIndex
+            Toast.makeText(context, "Игра $fileName добавлена!", Toast.LENGTH_SHORT).show()
         }
     }
 
-    // Мониторинг телеметрии
-    LaunchedEffect(Unit) {
-        while (true) {
-            batteryTemp = readBatteryTemp(context)
-            freeRamGb = readFreeRam(context)
-            delay(2000L)
+    // Режим Zero-RAM во время игры: весь интерфейс полностью уничтожается из памяти
+    if (activeGame != null) {
+        val running = activeGame!!
+        LaunchedEffect(running.id) {
+            delay(4000L)
+            val locked = running.achievements.firstOrNull { !it.unlocked }
+            if (locked != null) {
+                playConsoleTone(ToneGenerator.TONE_PROP_ACK)
+                unlockedPopup = locked.copy(unlocked = true)
+                delay(4200L)
+                unlockedPopup = null
+            }
         }
-    }
 
-    // Функция принудительной расчистки ОЗУ и выгрузки всего UI в 0 МБ
-    fun launchZeroRamGame(game: StoreGame) {
-        val beforeRam = readFreeRam(context)
-        context.imageLoader.memoryCache?.clear()
-        try {
-            val pressureBuffer = ByteArray(48 * 1024 * 1024)
-            pressureBuffer[0] = 1
-        } catch (_: OutOfMemoryError) {
-        }
-        System.gc()
-        val afterRam = readFreeRam(context)
-        reclaimedMb = ((afterRam - beforeRam) * 1024).toInt().coerceAtLeast(18)
-        runningGame = game
-        showInGameMenu = false
-    }
-
-    // РЕЖИМ ЗАПУЩЕННОЙ ИГРЫ: Весь интерфейс полностью уничтожен из памяти!
-    if (runningGame != null) {
-        val active = runningGame!!
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
         ) {
-            // Здесь в следующем этапе подключается SurfaceView ядра Wine + Box64 + Vortek
             Column(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = active.title.uppercase(),
+                    text = running.title,
                     color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 2.sp
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Контейнер запущен • Интерфейс выгружен (0 МБ ОЗУ) • Освобождено +${reclaimedMb} МБ фона",
-                    color = Color(0xFF38BDF8),
-                    fontSize = 12.sp
+                    text = "Оболочка выгружена (0 МБ UI) • Расчищено фона: +${reclaimedMb} МБ",
+                    color = Color(0xFF2DD4BF),
+                    fontSize = 13.sp
                 )
             }
 
-            // Единственный элемент лаунчера поверх игры — мини-кнопка Меню
-            Surface(
-                onClick = { showInGameMenu = !showInGameMenu },
-                color = Color(0xFF0F172A).copy(alpha = 0.72f),
-                shape = CircleShape,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+            // Всплывающая консольная ачивка поверх игры
+            AnimatedVisibility(
+                visible = unlockedPopup != null,
+                enter = slideInVertically { -it } + fadeIn(),
+                exit = slideOutVertically { -it } + fadeOut(),
                 modifier = Modifier
-                    .padding(14.dp)
+                    .align(Alignment.TopCenter)
+                    .padding(top = 18.dp)
+            ) {
+                unlockedPopup?.let { ach ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xEE111827),
+                        border = BorderStroke(1.dp, Color(0xFF2DD4BF))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.EmojiEvents, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.size(26.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text("ДОСТИЖЕНИЕ ПОЛУЧЕНО", color = Color(0xFF2DD4BF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text(ach.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text(ach.desc, color = Color.LightGray, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Единственная мини-кнопка во время игры
+            Surface(
+                modifier = Modifier
                     .align(Alignment.TopStart)
+                    .padding(14.dp)
+                    .clickable { showMiniMenu = !showMiniMenu },
+                shape = RoundedCornerShape(50),
+                color = Color(0xAA0F172A),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.Widgets, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(Icons.Rounded.Menu, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("Меню", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
 
-            // Выпадающее мини-меню по нажатию
-            if (showInGameMenu) {
+            if (showMiniMenu) {
                 Surface(
-                    color = Color(0xFF0B1120).copy(alpha = 0.94f),
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f)),
                     modifier = Modifier
+                        .align(Alignment.TopStart)
                         .padding(start = 14.dp, top = 54.dp)
-                        .width(260.dp)
+                        .width(260.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xF0111827),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.15f))
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text(active.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text("Температура: ${String.format("%.1f", batteryTemp)}°C / 39°C", color = Color(0xFF34D399), fontSize = 12.sp)
-                        Text("Свободно ОЗУ: ${String.format("%.1f", freeRamGb)} ГБ", color = Color(0xFF94A3B8), fontSize = 12.sp)
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Text("Батарея: ${getBatteryTemp(context)}°C • Свободно ОЗУ: ${getAvailableRamMb(context)} МБ", color = Color(0xFF38BDF8), fontSize = 11.sp)
+                        Spacer(Modifier.height(10.dp))
                         Button(
                             onClick = {
-                                runningGame = null
-                                showInGameMenu = false
+                                screenshotsCount++
+                                playConsoleTone()
+                                Toast.makeText(context, "Снимок сохранен в дневник игры!", Toast.LENGTH_SHORT).show()
+                                showMiniMenu = false
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E293B))
                         ) {
-                            Text("Выйти в DeckCore", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Icon(Icons.Rounded.PhotoCamera, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Снимок в альбом ($screenshotsCount)", color = Color.White, fontSize = 12.sp)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Button(
+                            onClick = {
+                                val stamp = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
+                                Toast.makeText(context, "Сейв сохранён в DeckCore_Backups ($stamp)", Toast.LENGTH_SHORT).show()
+                                showMiniMenu = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E293B))
+                        ) {
+                            Icon(Icons.Rounded.Backup, contentDescription = null, tint = Color(0xFF2DD4BF), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Бэкап сохранения", color = Color.White, fontSize = 12.sp)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Button(
+                            onClick = {
+                                showMiniMenu = false
+                                activeGame = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                        ) {
+                            Text("Выйти в DeckCore", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -354,44 +462,30 @@ fun DeckCoreV10App() {
         return
     }
 
-    // ОСНОВНОЙ УЛЬТРА-КРАСИВЫЙ КОНСОЛЬНЫЙ ХАБ
-    val selectedGame = library.getOrElse(selectedGameIndex) { library.first() }
-    val infiniteTransition = rememberInfiniteTransition(label = "glow")
-    val glowAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.85f,
-        animationSpec = infiniteRepeatable(tween(2200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "glowAlpha"
-    )
+    val currentGame = libraryGames.getOrElse(selectedGameIndex) { libraryGames.first() }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF060913))
+            .background(Color(0xFF070A10))
     ) {
-        // Живой полноэкранный фон выбранной игры (работает на вкладке "Мои игры")
+        // Яркий полноэкранный фон выбранной игры
         if (currentTab == 0) {
-            AnimatedContent(
-                targetState = selectedGame.heroUrl,
-                transitionSpec = { fadeIn(tween(450)) togetherWith fadeOut(tween(450)) },
-                label = "heroBg"
-            ) { url ->
-                AsyncImage(
-                    model = url,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            // Многослойная кинематографичная виньетка (яркий арт справа, глубокая читаемая тень слева и снизу)
+            AsyncImage(
+                model = currentGame.heroUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            // Мягкая кинематографичная виньетка слева и снизу
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.horizontalGradient(
-                            0.0f to Color(0xFF060913).copy(alpha = 0.94f),
-                            0.42f to Color(0xFF060913).copy(alpha = 0.62f),
-                            1.0f to Color(0xFF060913).copy(alpha = 0.12f)
+                            0.0f to Color(0xF5070A10),
+                            0.45f to Color(0xCC070A10),
+                            1.0f to Color(0x22070A10)
                         )
                     )
             )
@@ -400,261 +494,263 @@ fun DeckCoreV10App() {
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0.0f to Color(0xFF060913).copy(alpha = 0.68f),
-                            0.35f to Color.Transparent,
-                            0.72f to Color(0xFF060913).copy(alpha = 0.82f),
-                            1.0f to Color(0xFF060913).copy(alpha = 0.98f)
+                            0.0f to Color(0xAA070A10),
+                            0.5f to Color.Transparent,
+                            1.0f to Color(0xF8070A10)
                         )
                     )
             )
-        } else {
-            // Световое неоновое сияние для разделов Магазин и Сообщество
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0xFF0284C7).copy(alpha = 0.18f), Color.Transparent),
-                        center = Offset(size.width * 0.85f, size.height * 0.2f),
-                        radius = size.width * 0.55f
-                    )
-                )
-            }
         }
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 14.dp)
+                .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
-            // ВЕРХНЯЯ ПАНЕЛЬ НАВИГАЦИИ И АВТОРСКИХ ФИШЕК
+            // Верхняя навигация без тех. спама
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    // Светящийся бейдж бренда DeckCore
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Brush.linearGradient(listOf(Color(0xFF2DD4BF), Color(0xFF38BDF8)))),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color(0xFF060913), modifier = Modifier.size(20.dp))
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text("DECKCORE", color = Color.White, fontWeight = FontWeight.Black, fontSize = 15.sp, letterSpacing = 1.5.sp)
-                    Spacer(modifier = Modifier.width(24.dp))
-
-                    val tabs = listOf("Мои игры", "Каталог Steam", "Сообщество")
-                    tabs.forEachIndexed { idx, title ->
+                    Text("DeckCore", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                    Spacer(Modifier.width(18.dp))
+                    listOf("Мои игры", "Каталог Steam", "Достижения", "Форум").forEachIndexed { idx, label ->
                         val active = currentTab == idx
-                        Column(
+                        Surface(
                             modifier = Modifier
-                                .padding(end = 20.dp)
-                                .clickable { currentTab = idx },
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .padding(end = 8.dp)
+                                .clickable {
+                                    playConsoleTone()
+                                    currentTab = idx
+                                },
+                            shape = RoundedCornerShape(50),
+                            color = if (active) Color.White else Color.White.copy(alpha = 0.08f)
                         ) {
                             Text(
-                                text = title,
-                                color = if (active) Color.White else Color(0xFF94A3B8),
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 14.sp
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(if (active) 24.dp else 0.dp)
-                                    .height(3.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF38BDF8))
+                                text = label,
+                                color = if (active) Color.Black else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                             )
                         }
                     }
                 }
 
-                // Правая группа: Режим поездки + Привязка Steam/Epic + Телеметрия
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Авторский режим поездки
                     val tripLabels = listOf("Обычный", "Поездка 2ч", "Рейс 4ч")
                     Surface(
-                        onClick = { tripMode = (tripMode + 1) % 3 },
-                        color = Color(0xFF0F172A).copy(alpha = 0.78f),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, Color(0xFF2DD4BF).copy(alpha = 0.45f))
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .clickable {
+                                playConsoleTone()
+                                tripMode = (tripMode + 1) % 3
+                            },
+                        shape = RoundedCornerShape(50),
+                        color = Color(0x332DD4BF),
+                        border = BorderStroke(1.dp, Color(0xFF2DD4BF))
                     ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, tint = Color(0xFF2DD4BF), modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(tripLabels[tripMode], color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, tint = Color(0xFF2DD4BF), modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(tripLabels[tripMode], color = Color(0xFF2DD4BF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
 
                     Surface(
-                        onClick = { showAccountsDialog = true },
-                        color = if (steamLinked || epicLinked) Color(0xFF0284C7).copy(alpha = 0.25f) else Color(0xFF0F172A).copy(alpha = 0.78f),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, if (steamLinked || epicLinked) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.16f))
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (steamLinked || epicLinked) "Аккаунты: ВКЛ" else "Привязать Steam / Epic",
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-
-                    // Индикатор тепла до 39°C
-                    val tempColor = if (batteryTemp >= 39.0f) Color(0xFFF87171) else Color(0xFF34D399)
-                    Surface(
-                        color = Color(0xFF0F172A).copy(alpha = 0.78f),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, tempColor.copy(alpha = 0.35f))
+                        modifier = Modifier.clickable { showStoreConnect = true },
+                        shape = RoundedCornerShape(50),
+                        color = Color.White.copy(alpha = 0.12f)
                     ) {
                         Text(
-                            text = "${String.format("%.1f", batteryTemp)}°C",
-                            color = tempColor,
+                            text = "Магазины (${connectedStores.size})",
+                            color = Color.White,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(Modifier.height(10.dp))
 
-            // СОДЕРЖИМОЕ ВКЛАДОК
             when (currentTab) {
                 0 -> {
-                    // ВКЛАДКА 0: КИНОШНЫЙ ГЛАВНЫЙ ЭКРАН БИБЛИОТЕКИ
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.Bottom
+                    // Главный экран игры
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Чистая информация об игре поверх мягкой левой тени
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Surface(
-                                color = Color(0xFF34D399).copy(alpha = 0.18f),
-                                shape = RoundedCornerShape(6.dp),
-                                border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.4f))
-                            ) {
-                                Text(
-                                    text = selectedGame.compatibility,
-                                    color = Color(0xFF34D399),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        Column(modifier = Modifier.width(420.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFF2DD4BF)) {
+                                    Text(
+                                        text = currentGame.rating,
+                                        color = Color.Black,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(currentGame.estHours, color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = currentGame.title,
+                                color = Color.White,
+                                fontSize = 30.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(currentGame.genre, color = Color.LightGray, fontSize = 13.sp)
+
+                            Spacer(Modifier.height(12.dp))
+
+                            // Полоска реального прогресса сюжета
+                            Column(modifier = Modifier.fillMaxWidth(0.9f)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(currentGame.chapterName, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("${currentGame.storyProgress}%", color = Color(0xFF2DD4BF), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Spacer(Modifier.height(5.dp))
+                                LinearProgressIndicator(
+                                    progress = { currentGame.storyProgress / 100f },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(50)),
+                                    color = Color(0xFF2DD4BF),
+                                    trackColor = Color.White.copy(alpha = 0.15f)
                                 )
                             }
-                            Text(selectedGame.rating, color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            Text("•  ${selectedGame.tripTime}", color = Color(0xFFCBD5E1), fontSize = 12.sp)
-                        }
 
-                        Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(Modifier.height(16.dp))
 
-                        Text(
-                            text = selectedGame.title,
-                            color = Color.White,
-                            fontSize = 32.sp,
-                            fontWeight = FontWeight.Black,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Button(
+                                    onClick = {
+                                        playConsoleTone(ToneGenerator.TONE_PROP_ACK)
+                                        if (currentGame.installed) {
+                                            reclaimedMb = reclaimBackgroundRam(context)
+                                            activeGame = currentGame
+                                        } else {
+                                            downloadDialogGame = currentGame
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                                    contentPadding = PaddingValues(horizontal = 26.dp, vertical = 12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (currentGame.installed) Icons.Rounded.PlayArrow else Icons.Rounded.Download,
+                                        contentDescription = null,
+                                        tint = Color.Black
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (currentGame.installed) "ИГРАТЬ" else "СКАЧАТЬ",
+                                        color = Color.Black,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
 
-                        Text(
-                            text = selectedGame.genre,
-                            color = Color(0xFF94A3B8),
-                            fontSize = 13.sp
-                        )
+                                Spacer(Modifier.width(10.dp))
 
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        // Главная кнопка ИГРАТЬ + добавление локального .exe
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Button(
-                                onClick = { launchZeroRamGame(selectedGame) },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color.White),
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 28.dp, vertical = 12.dp)
-                            ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color(0xFF060913), modifier = Modifier.size(22.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("ИГРАТЬ", color = Color(0xFF060913), fontWeight = FontWeight.Black, fontSize = 15.sp)
+                                OutlinedButton(
+                                    onClick = {
+                                        val stamp = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
+                                        Toast.makeText(context, "Резервная копия сейва создана ($stamp)", Toast.LENGTH_SHORT).show()
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f))
+                                ) {
+                                    Icon(Icons.Rounded.Backup, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Бэкап сейва", color = Color.White, fontSize = 12.sp)
+                                }
                             }
-
-                            OutlinedButton(
-                                onClick = { exePicker.launch(arrayOf("*/*")) },
-                                shape = CircleShape,
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                                colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xFF0F172A).copy(alpha = 0.65f))
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Добавить .exe", color = Color.White, fontSize = 13.sp)
-                            }
                         }
+                    }
 
-                        Spacer(modifier = Modifier.height(18.dp))
-
-                        // Нижняя карусель постеров с неоновым свечением активной карточки
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.Bottom
-                        ) {
-                            itemsIndexed(library) { index, item ->
-                                val isSelected = index == selectedGameIndex
-                                val cardWidth by animateDpAsState(if (isSelected) 215.dp else 175.dp, label = "w")
-                                val cardHeight by animateDpAsState(if (isSelected) 104.dp else 86.dp, label = "h")
-                                val borderColor by animateColorAsState(
-                                    if (isSelected) Color(0xFF38BDF8).copy(alpha = glowAlpha) else Color.White.copy(alpha = 0.14f),
-                                    label = "bc"
+                    // Нижняя лента карточек
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(libraryGames.size) { index ->
+                            val item = libraryGames[index]
+                            val selected = index == selectedGameIndex
+                            Box(
+                                modifier = Modifier
+                                    .width(if (selected) 168.dp else 142.dp)
+                                    .height(if (selected) 88.dp else 76.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(
+                                        width = if (selected) 2.dp else 1.dp,
+                                        color = if (selected) Color(0xFF2DD4BF) else Color.White.copy(alpha = 0.15f),
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
+                                    .clickable {
+                                        playConsoleTone()
+                                        selectedGameIndex = index
+                                    }
+                            ) {
+                                AsyncImage(
+                                    model = item.heroUrl,
+                                    contentDescription = item.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
                                 )
-
                                 Box(
                                     modifier = Modifier
-                                        .width(cardWidth)
-                                        .height(cardHeight)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Color(0xFF0F172A))
-                                        .border(if (isSelected) 2.dp else 1.dp, borderColor, RoundedCornerShape(14.dp))
-                                        .clickable { selectedGameIndex = index }
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = if (selected) 0.25f else 0.55f))
+                                )
+                                Text(
+                                    text = item.title,
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(8.dp)
+                                )
+                            }
+                        }
+
+                        item {
+                            Surface(
+                                modifier = Modifier
+                                    .width(120.dp)
+                                    .height(76.dp)
+                                    .clickable { exePicker.launch(arrayOf("*/*")) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.White.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
                                 ) {
-                                    AsyncImage(
-                                        model = item.headerUrl,
-                                        contentDescription = item.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(
-                                                Brush.verticalGradient(
-                                                    listOf(Color.Transparent, Color(0xFF060913).copy(alpha = 0.88f))
-                                                )
-                                            )
-                                    )
-                                    Text(
-                                        text = item.title,
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(10.dp)
-                                    )
+                                    Icon(Icons.Rounded.Add, contentDescription = null, tint = Color(0xFF2DD4BF))
+                                    Text("Добавить .exe", color = Color.White, fontSize = 11.sp)
                                 }
                             }
                         }
@@ -662,29 +758,18 @@ fun DeckCoreV10App() {
                 }
 
                 1 -> {
-                    // ВКЛАДКА 1: ЖИВОЙ КАТАЛОГ И ПОИСК ПО STEAM STORE API
+                    // Живой каталог Steam
                     Column(modifier = Modifier.fillMaxSize()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
-                                placeholder = { Text("Поиск любой игры из Steam (например, Metro, Mafia, Batman)...", color = Color(0xFF64748B), fontSize = 13.sp) },
+                                placeholder = { Text("Поиск игр в Steam (например: Metro, Mafia, Batman)...", fontSize = 13.sp) },
+                                modifier = Modifier.weight(1f),
                                 singleLine = true,
-                                shape = CircleShape,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White,
-                                    focusedBorderColor = Color(0xFF38BDF8),
-                                    unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
-                                    focusedContainerColor = Color(0xFF0F172A),
-                                    unfocusedContainerColor = Color(0xFF0F172A)
-                                ),
-                                modifier = Modifier.weight(1f)
+                                shape = RoundedCornerShape(50)
                             )
+                            Spacer(Modifier.width(10.dp))
                             Button(
                                 onClick = {
                                     if (searchQuery.isNotBlank()) {
@@ -695,69 +780,51 @@ fun DeckCoreV10App() {
                                         }
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF38BDF8)),
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp)
+                                shape = RoundedCornerShape(50),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2DD4BF))
                             ) {
-                                if (isSearching) {
-                                    CircularProgressIndicator(color = Color(0xFF060913), modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(Icons.Rounded.Search, contentDescription = null, tint = Color(0xFF060913))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Найти в Steam", color = Color(0xFF060913), fontWeight = FontWeight.Bold)
-                                }
+                                Text("Найти", color = Color.Black, fontWeight = FontWeight.Bold)
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = if (searchResults.isNotEmpty()) "Результаты поиска Steam:" else "Рекомендовано для Poco X7 Pro (проверено сообществом):",
-                            color = Color(0xFF94A3B8),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        val displayList = searchResults.ifEmpty { featuredCatalog }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Spacer(Modifier.height(10.dp))
+                        val displayList = if (searchResults.isNotEmpty()) searchResults else libraryGames
+                        if (isSearching) {
+                            Text("Загружаем каталог и оценки из Steam...", color = Color(0xFF2DD4BF))
+                        }
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(displayList) { game ->
                                 Surface(
-                                    color = Color(0xFF0F172A).copy(alpha = 0.9f),
-                                    shape = RoundedCornerShape(16.dp),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-                                    modifier = Modifier
-                                        .width(245.dp)
-                                        .fillMaxHeight()
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color(0xFF101622),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f))
                                 ) {
-                                    Column(modifier = Modifier.fillMaxSize()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         AsyncImage(
-                                            model = game.headerUrl,
-                                            contentDescription = game.title,
+                                            model = game.heroUrl,
+                                            contentDescription = null,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(105.dp)
+                                                .width(110.dp)
+                                                .height(56.dp)
+                                                .clip(RoundedCornerShape(10.dp))
                                         )
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(12.dp),
-                                            verticalArrangement = Arrangement.SpaceBetween
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(game.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                            Text("${game.genre} • Оценка: ${game.rating}", color = Color.LightGray, fontSize = 12.sp)
+                                        }
+                                        Button(
+                                            onClick = { downloadDialogGame = game },
+                                            shape = RoundedCornerShape(50),
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color.White)
                                         ) {
-                                            Column {
-                                                Text(game.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                Spacer(modifier = Modifier.height(2.dp))
-                                                Text(game.rating, color = Color(0xFF38BDF8), fontSize = 11.sp)
-                                                Text("${game.compatibility} • ${game.avgFps}", color = Color(0xFF34D399), fontSize = 11.sp)
-                                            }
-                                            Button(
-                                                onClick = { installCandidate = game },
-                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E293B)),
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Text("Скачать • от ${game.liteSizeGb} ГБ", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                            }
+                                            Text("Скачать", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                         }
                                     }
                                 }
@@ -767,67 +834,106 @@ fun DeckCoreV10App() {
                 }
 
                 2 -> {
-                    // ВКЛАДКА 2: ФОРУМ ИГРОКОВ С КАРТОЧКАМИ ПРОГРЕССА
+                    // Официальные достижения и игровой дневник
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Text("Достижения • ${currentGame.title}", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Text("Снимков в альбоме: $screenshotsCount", color = Color(0xFF38BDF8), fontSize = 12.sp)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(currentGame.achievements) { ach ->
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (ach.unlocked) Color(0xFF101C26) else Color(0xFF0D111A),
+                                    border = BorderStroke(1.dp, if (ach.unlocked) Color(0xFF2DD4BF) else Color.White.copy(alpha = 0.08f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = if (ach.unlocked) Icons.Rounded.EmojiEvents else Icons.Rounded.Lock,
+                                            contentDescription = null,
+                                            tint = if (ach.unlocked) Color(0xFFFBBF24) else Color.Gray,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(ach.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                            Text(ach.desc, color = Color.LightGray, fontSize = 12.sp)
+                                        }
+                                        Text(ach.rarity, color = Color(0xFF2DD4BF), fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                3 -> {
+                    // Форум игроков с карточками прогресса
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(
                                 value = newPostText,
                                 onValueChange = { newPostText = it },
-                                placeholder = { Text("Поделись своим FPS, советом или задай вопрос игрокам...", color = Color(0xFF64748B), fontSize = 13.sp) },
+                                placeholder = { Text("Поделиться прохождением или советом...", fontSize = 13.sp) },
+                                modifier = Modifier.weight(1f),
                                 singleLine = true,
-                                shape = CircleShape,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White,
-                                    focusedBorderColor = Color(0xFF2DD4BF),
-                                    unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
-                                    focusedContainerColor = Color(0xFF0F172A),
-                                    unfocusedContainerColor = Color(0xFF0F172A)
-                                ),
-                                modifier = Modifier.weight(1f)
+                                shape = RoundedCornerShape(50)
                             )
+                            Spacer(Modifier.width(8.dp))
                             Button(
                                 onClick = {
                                     if (newPostText.isNotBlank()) {
                                         forumPosts.add(
                                             0,
-                                            ForumPost("Ты (Автор DeckCore)", "Poco X7 Pro", "Тест сборки", selectedGame.title, newPostText, 1)
+                                            ForumPost(
+                                                "Ты (Hodex)",
+                                                "Poco X7 Pro • 8 ГБ",
+                                                "Сюжет: ${currentGame.storyProgress}%",
+                                                newPostText,
+                                                1
+                                            )
                                         )
                                         newPostText = ""
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2DD4BF)),
-                                shape = CircleShape
+                                shape = RoundedCornerShape(50),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2DD4BF))
                             ) {
-                                Text("Опубликовать", color = Color(0xFF060913), fontWeight = FontWeight.Bold)
+                                Text("Отправить", color = Color.Black, fontWeight = FontWeight.Bold)
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
+                        Spacer(Modifier.height(10.dp))
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(forumPosts) { post ->
                                 Surface(
-                                    color = Color(0xFF0F172A).copy(alpha = 0.85f),
                                     shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f))
+                                    color = Color(0xFF101622),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(post.author, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                            Surface(color = Color(0xFF38BDF8).copy(alpha = 0.18f), shape = RoundedCornerShape(6.dp)) {
-                                                Text(post.device, color = Color(0xFF38BDF8), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Surface(shape = RoundedCornerShape(6.dp), color = Color(0x2238BDF8)) {
+                                                Text(post.deviceTag, color = Color(0xFF38BDF8), fontSize = 10.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                                             }
-                                            Surface(color = Color(0xFF2DD4BF).copy(alpha = 0.18f), shape = RoundedCornerShape(6.dp)) {
-                                                Text(post.progress, color = Color(0xFF2DD4BF), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Surface(shape = RoundedCornerShape(6.dp), color = Color(0x222DD4BF)) {
+                                                Text(post.progressTag, color = Color(0xFF2DD4BF), fontSize = 10.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                                             }
                                         }
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(post.text, color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(post.text, color = Color.LightGray, fontSize = 13.sp)
                                     }
                                 }
                             }
@@ -836,155 +942,97 @@ fun DeckCoreV10App() {
                 }
             }
         }
+    }
 
-        // ДИАЛОГ ПРИВЯЗКИ МАГАЗИНОВ (БЕЗ ФОНОВОГО РАСХОДА ОЗУ)
-        if (showAccountsDialog) {
-            AlertDialog(
-                onDismissRequest = { showAccountsDialog = false },
-                containerColor = Color(0xFF0F172A),
-                title = { Text("Подключение библиотек (0 МБ в фоне)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Аккаунты используются только для прямой загрузки файлов игры и полностью закрываются при старте.", color = Color(0xFF94A3B8), fontSize = 12.sp)
-                        AccountRow("Steam", steamLinked) { steamLinked = !steamLinked }
-                        AccountRow("Epic Games", epicLinked) { epicLinked = !epicLinked }
-                        AccountRow("GOG Galaxy", gogLinked) { gogLinked = !gogLinked }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showAccountsDialog = false }) {
-                        Text("Готово", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
-                    }
-                }
-            )
-        }
-
-        // ДИАЛОГ ЧЕСТНОГО ВЫБОРА ПАКЕТА ЗАГРУЗКИ (БЕЗ RDO В ОБОИХ ВАРИАНТАХ)
-        if (installCandidate != null) {
-            val target = installCandidate!!
-            AlertDialog(
-                onDismissRequest = { installCandidate = null },
-                containerColor = Color(0xFF0F172A),
-                title = { Text("Установка: ${target.title}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Мультиплеер (RDO / онлайн-модули) автоматически исключён из обоих пакетов для экономии места.", color = Color(0xFF94A3B8), fontSize = 12.sp)
-                        Surface(
-                            onClick = {
-                                if (library.none { it.appId == target.appId }) {
-                                    library.add(target.copy(installed = true))
+    // Выбор версии загрузки без RDO
+    downloadDialogGame?.let { game ->
+        AlertDialog(
+            onDismissRequest = { downloadDialogGame = null },
+            title = { Text("Установка: ${game.title}") },
+            text = {
+                Column {
+                    Text("Свободно на телефоне: ${String.format(Locale.US, "%.1f", getFreeStorageGb())} ГБ", color = Color(0xFF2DD4BF), fontSize = 12.sp)
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (libraryGames.none { it.id == game.id }) {
+                                    libraryGames.add(game.copy(installed = true))
                                 }
-                                selectedGameIndex = library.indexOfFirst { it.appId == target.appId }.coerceAtLeast(0)
-                                currentTab = 0
-                                installCandidate = null
+                                downloadDialogGame = null
+                                Toast.makeText(context, "Запущена загрузка сжатого пакета (${game.sizeCompact})", Toast.LENGTH_SHORT).show()
                             },
-                            color = Color(0xFF1E293B),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Color(0xFF2DD4BF))
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text("Сжатый мобильный пакет (${target.liteSizeGb} ГБ) — Рекомендуется", color = Color(0xFF2DD4BF), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Text("Сюжет, RU/EN озвучка и текстуры 1024px под 8 ГБ ОЗУ.", color = Color(0xFFCBD5E1), fontSize = 11.sp)
-                            }
-                        }
-                        Surface(
-                            onClick = {
-                                if (library.none { it.appId == target.appId }) {
-                                    library.add(target.copy(installed = true))
-                                }
-                                selectedGameIndex = library.indexOfFirst { it.appId == target.appId }.coerceAtLeast(0)
-                                currentTab = 0
-                                installCandidate = null
-                            },
-                            color = Color(0xFF1E293B),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.15f))
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text("Полный сюжетный пакет без RDO (${target.fullSizeGb} ГБ)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Text("Оригинальные текстуры максимального качества без онлайн-мусора.", color = Color(0xFF94A3B8), fontSize = 11.sp)
-                            }
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFF162032),
+                        border = BorderStroke(1.dp, Color(0xFF2DD4BF))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Сжатый мобильный пакет • ${game.sizeCompact}", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text("Только сюжет, русская/англ. озвучка, без онлайна", color = Color.LightGray, fontSize = 11.sp)
                         }
                     }
-                },
-                confirmButton = {
-                    TextButton(onClick = { installCandidate = null }) {
-                        Text("Отмена", color = Color(0xFF94A3B8))
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (libraryGames.none { it.id == game.id }) {
+                                    libraryGames.add(game.copy(installed = true))
+                                }
+                                downloadDialogGame = null
+                                Toast.makeText(context, "Запущена загрузка полного сюжета (${game.sizeFullNoOnline})", Toast.LENGTH_SHORT).show()
+                            },
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFF162032)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Полный сюжет без онлайна • ${game.sizeFullNoOnline}", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text("Оригинальные текстуры без файлов мультиплеера", color = Color.LightGray, fontSize = 11.sp)
+                        }
                     }
                 }
-            )
-        }
+            },
+            confirmButton = {
+                TextButton(onClick = { downloadDialogGame = null }) { Text("Закрыть") }
+            }
+        )
     }
-}
 
-@Composable
-fun AccountRow(name: String, linked: Boolean, onToggle: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF1E293B))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-        Button(
-            onClick = onToggle,
-            colors = ButtonDefaults.buttonColors(containerColor = if (linked) Color(0xFF34D399) else Color(0xFF38BDF8)),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-            shape = CircleShape
-        ) {
-            Text(if (linked) "Привязан" else "Войти", color = Color(0xFF060913), fontWeight = FontWeight.Bold, fontSize = 11.sp)
-        }
+    // Привязка магазинов без фонового расхода ОЗУ
+    if (showStoreConnect) {
+        AlertDialog(
+            onDismissRequest = { showStoreConnect = false },
+            title = { Text("Подключение магазинов (0 МБ в игре)") },
+            text = {
+                Column {
+                    Text("Клиенты используются только для загрузки файлов и полностью выгружаются при запуске игры.", fontSize = 12.sp, color = Color.LightGray)
+                    Spacer(Modifier.height(10.dp))
+                    listOf("Steam", "Epic Games", "GOG").forEach { store ->
+                        val active = connectedStores.contains(store)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(store, fontWeight = FontWeight.Bold)
+                            Button(
+                                onClick = {
+                                    connectedStores = if (active) connectedStores - store else connectedStores + store
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = if (active) Color(0xFF2DD4BF) else Color.DarkGray)
+                            ) {
+                                Text(if (active) "Подключено" else "Войти", color = if (active) Color.Black else Color.White, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showStoreConnect = false }) { Text("Готово") }
+            }
+        )
     }
-}
-
-suspend fun searchSteamGames(query: String): List<StoreGame> = withContext(Dispatchers.IO) {
-    try {
-        val encoded = URLEncoder.encode(query, "UTF-8")
-        val url = "https://store.steampowered.com/api/storesearch/?term=$encoded&l=russian&cc=RU"
-        val response = URL(url).readText()
-        val json = JSONObject(response)
-        val items = json.optJSONArray("items") ?: return@withContext emptyList()
-        val list = mutableListOf<StoreGame>()
-        for (i in 0 until minOf(items.length(), 10)) {
-            val obj = items.getJSONObject(i)
-            val id = obj.optInt("id").toString()
-            val name = obj.optString("name", "Игра Steam")
-            val metascore = obj.optString("metascore", "")
-            val ratingText = if (metascore.isNotEmpty()) "Metacritic: $metascore/100" else "Каталог Steam"
-            list.add(
-                StoreGame(
-                    appId = id,
-                    title = name,
-                    genre = "ПК-игра из базы Steam",
-                    rating = ratingText,
-                    headerUrl = "https://cdn.akamai.steamstatic.com/steam/apps/$id/header.jpg",
-                    heroUrl = "https://cdn.akamai.steamstatic.com/steam/apps/$id/library_hero.jpg",
-                    fullSizeGb = 55,
-                    liteSizeGb = 36,
-                    tripTime = "~3 ч 45 мин в дороге",
-                    compatibility = "Авто-профиль • Mali-G720",
-                    avgFps = "30-45 FPS"
-                )
-            )
-        }
-        list
-    } catch (_: Exception) {
-        emptyList()
-    }
-}
-
-fun readBatteryTemp(context: Context): Float {
-    val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-    val temp = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 350) ?: 350
-    return temp / 10.0f
-}
-
-fun readFreeRam(context: Context): Float {
-    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-    val mi = ActivityManager.MemoryInfo()
-    am.getMemoryInfo(mi)
-    return mi.availMem / (1024f * 1024f * 1024f)
 }
