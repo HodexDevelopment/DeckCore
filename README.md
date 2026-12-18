@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/deckcore_github_banner.png" alt="DeckCore Banner" width="100%" />
+  <img src="app/src/main/assets/deckcore_github_banner.png" alt="DeckCore Banner" width="100%" />
 
   <h1>🎮 DeckCore</h1>
   <p><b>Лёгкий консольный хаб и эмулятор ПК-игр для Android с фокусом на GPU Mali, 8 ГБ ОЗУ и автономность до 4 часов.</b></p>
