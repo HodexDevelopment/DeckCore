@@ -374,6 +374,7 @@ fun DeckCorePS5Shell() {
 
     val games = remember {
         mutableStateListOf<GameEntry>().apply {
+            addAll(Ps5SystemApps.getSystemTiles())
             addAll(DeckCoreStorage.loadGames(context))
         }
     }
@@ -401,7 +402,7 @@ fun DeckCorePS5Shell() {
                         trophies = listOf(TrophyItem("Первый запуск", "Запустить игру в DeckCore", true, "Бронза"))
                     )
                     games.add(newEntry)
-                    DeckCoreStorage.saveGames(context, games)
+                    DeckCoreStorage.saveGames(context, games.drop(2))
                     selectedGameIndex = games.lastIndex
                     statusToast = "Добавлена игра: $cleanTitle"
                 }
@@ -767,12 +768,16 @@ fun DeckCorePS5Shell() {
                                                             }
                                                         }
                                                 ) {
-                                                    AsyncImage(
-                                                        model = game.coverUrl,
-                                                        contentDescription = game.title,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    )
+                                                    if (Ps5SystemApps.isSystemTile(game)) {
+                                                        Ps5SystemApps.SystemTileIcon(game)
+                                                    } else {
+                                                        AsyncImage(
+                                                            model = game.coverUrl,
+                                                            contentDescription = game.title,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.fillMaxSize()
+                                                        )
+                                                    }
 
                                                     if (isSelected) {
                                                         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -838,124 +843,134 @@ fun DeckCorePS5Shell() {
                                         },
                                         label = "bottom_game_info"
                                     ) { game ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(bottom = 18.dp),
-                                            verticalAlignment = Alignment.Bottom
-                                        ) {
-                                            Column(modifier = Modifier.weight(1.15f)) {
-                                                Text(
-                                                    text = game.title,
-                                                    color = Color.White,
-                                                    fontSize = 24.sp,
-                                                    fontWeight = FontWeight.Light,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Spacer(Modifier.height(2.dp))
-                                                Text(
-                                                    text = game.subtitle,
-                                                    color = Color.White.copy(alpha = 0.72f),
-                                                    fontSize = 12.sp
-                                                )
-                                                Spacer(Modifier.height(12.dp))
+                                        if (Ps5SystemApps.isSystemTile(game)) {
+                                            Ps5SystemApps.SystemTileHeroOverlay(
+                                                game = game,
+                                                onAddGameClick = {
+                                                    audio.select()
+                                                    exePicker.launch(arrayOf("*/*"))
+                                                }
+                                            )
+                                        } else {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(bottom = 18.dp),
+                                                verticalAlignment = Alignment.Bottom
+                                            ) {
+                                                Column(modifier = Modifier.weight(1.15f)) {
+                                                    Text(
+                                                        text = game.title,
+                                                        color = Color.White,
+                                                        fontSize = 24.sp,
+                                                        fontWeight = FontWeight.Light,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Spacer(Modifier.height(2.dp))
+                                                    Text(
+                                                        text = game.subtitle,
+                                                        color = Color.White.copy(alpha = 0.72f),
+                                                        fontSize = 12.sp
+                                                    )
+                                                    Spacer(Modifier.height(12.dp))
 
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Button(
-                                                        onClick = { startSeamlessLaunch(game) },
-                                                        shape = CircleShape,
-                                                        colors = ButtonDefaults.buttonColors(
-                                                            containerColor = Color.White,
-                                                            contentColor = Color.Black
-                                                        ),
-                                                        contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
-                                                        modifier = Modifier.height(36.dp)
-                                                    ) {
-                                                        Text("Играть", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Button(
+                                                            onClick = { startSeamlessLaunch(game) },
+                                                            shape = CircleShape,
+                                                            colors = ButtonDefaults.buttonColors(
+                                                                containerColor = Color.White,
+                                                                contentColor = Color.Black
+                                                            ),
+                                                            contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
+                                                            modifier = Modifier.height(36.dp)
+                                                        ) {
+                                                            Text("Играть", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                                        }
+
+                                                        Spacer(Modifier.width(10.dp))
+
+                                                        Surface(
+                                                            onClick = {
+                                                                audio.toast()
+                                                                val backupDir = File(
+                                                                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                                                                    "DeckCore_Backups"
+                                                                )
+                                                                if (!backupDir.exists()) backupDir.mkdirs()
+                                                                statusToast = "Сохранения скопированы в Download/DeckCore_Backups"
+                                                            },
+                                                            shape = CircleShape,
+                                                            color = Color.White.copy(alpha = 0.14f),
+                                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                                            modifier = Modifier.size(36.dp)
+                                                        ) {
+                                                            Box(contentAlignment = Alignment.Center) {
+                                                                Icon(Icons.Rounded.MoreHoriz, "Опции", tint = Color.White, modifier = Modifier.size(18.dp))
+                                                            }
+                                                        }
                                                     }
+                                                }
 
-                                                    Spacer(Modifier.width(10.dp))
+                                                Spacer(Modifier.width(18.dp))
+
+                                                Row(
+                                                    modifier = Modifier.weight(1.0f),
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        color = Color(0xFF0F172A).copy(alpha = 0.58f),
+                                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Column(modifier = Modifier.padding(10.dp)) {
+                                                            Text("Прогресс", color = Color.White.copy(alpha = 0.6f), fontSize = 10.sp)
+                                                            Text("${game.storyPercent}%", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Light)
+                                                            Text(
+                                                                text = game.currentChapter,
+                                                                color = Color.White.copy(alpha = 0.78f),
+                                                                fontSize = 10.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Spacer(Modifier.height(6.dp))
+                                                            LinearProgressIndicator(
+                                                                progress = { game.storyPercent / 100f },
+                                                                color = Color.White,
+                                                                trackColor = Color.White.copy(alpha = 0.18f),
+                                                                modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(CircleShape)
+                                                            )
+                                                        }
+                                                    }
 
                                                     Surface(
                                                         onClick = {
-                                                            audio.toast()
-                                                            val backupDir = File(
-                                                                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                                                                "DeckCore_Backups"
-                                                            )
-                                                            if (!backupDir.exists()) backupDir.mkdirs()
-                                                            statusToast = "Сохранения скопированы в Download/DeckCore_Backups"
+                                                            audio.showModal()
+                                                            showTrophyModal = true
                                                         },
-                                                        shape = CircleShape,
-                                                        color = Color.White.copy(alpha = 0.14f),
-                                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                                                        modifier = Modifier.size(36.dp)
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        color = Color(0xFF0F172A).copy(alpha = 0.58f),
+                                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                                        modifier = Modifier.weight(1f)
                                                     ) {
-                                                        Box(contentAlignment = Alignment.Center) {
-                                                            Icon(Icons.Rounded.MoreHoriz, "Опции", tint = Color.White, modifier = Modifier.size(18.dp))
+                                                        Column(modifier = Modifier.padding(10.dp)) {
+                                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                                Icon(Icons.Rounded.EmojiEvents, null, tint = Color(0xFFFBBF24), modifier = Modifier.size(13.dp))
+                                                                Spacer(Modifier.width(4.dp))
+                                                                Text("Призы", color = Color.White.copy(alpha = 0.6f), fontSize = 10.sp)
+                                                            }
+                                                            Text("${game.trophiesUnlocked} / ${game.trophiesTotal}", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Light)
+                                                            Text("В игре: ${game.playTimeHours}", color = Color.White.copy(alpha = 0.78f), fontSize = 10.sp)
+                                                            Spacer(Modifier.height(6.dp))
+                                                            LinearProgressIndicator(
+                                                                progress = { game.trophiesUnlocked.toFloat() / game.trophiesTotal.coerceAtLeast(1) },
+                                                                color = Color(0xFFFBBF24),
+                                                                trackColor = Color.White.copy(alpha = 0.18f),
+                                                                modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(CircleShape)
+                                                            )
                                                         }
-                                                    }
-                                                }
-                                            }
-
-                                            Spacer(Modifier.width(18.dp))
-
-                                            Row(
-                                                modifier = Modifier.weight(1.0f),
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                            ) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    color = Color(0xFF0F172A).copy(alpha = 0.58f),
-                                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                                                    modifier = Modifier.weight(1f)
-                                                ) {
-                                                    Column(modifier = Modifier.padding(10.dp)) {
-                                                        Text("Прогресс", color = Color.White.copy(alpha = 0.6f), fontSize = 10.sp)
-                                                        Text("${game.storyPercent}%", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Light)
-                                                        Text(
-                                                            text = game.currentChapter,
-                                                            color = Color.White.copy(alpha = 0.78f),
-                                                            fontSize = 10.sp,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Spacer(Modifier.height(6.dp))
-                                                        LinearProgressIndicator(
-                                                            progress = { game.storyPercent / 100f },
-                                                            color = Color.White,
-                                                            trackColor = Color.White.copy(alpha = 0.18f),
-                                                            modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(CircleShape)
-                                                        )
-                                                    }
-                                                }
-
-                                                Surface(
-                                                    onClick = {
-                                                        audio.showModal()
-                                                        showTrophyModal = true
-                                                    },
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    color = Color(0xFF0F172A).copy(alpha = 0.58f),
-                                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                                                    modifier = Modifier.weight(1f)
-                                                ) {
-                                                    Column(modifier = Modifier.padding(10.dp)) {
-                                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                                            Icon(Icons.Rounded.EmojiEvents, null, tint = Color(0xFFFBBF24), modifier = Modifier.size(13.dp))
-                                                            Spacer(Modifier.width(4.dp))
-                                                            Text("Призы", color = Color.White.copy(alpha = 0.6f), fontSize = 10.sp)
-                                                        }
-                                                        Text("${game.trophiesUnlocked} / ${game.trophiesTotal}", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Light)
-                                                        Text("В игре: ${game.playTimeHours}", color = Color.White.copy(alpha = 0.78f), fontSize = 10.sp)
-                                                        Spacer(Modifier.height(6.dp))
-                                                        LinearProgressIndicator(
-                                                            progress = { game.trophiesUnlocked.toFloat() / game.trophiesTotal.coerceAtLeast(1) },
-                                                            color = Color(0xFFFBBF24),
-                                                            trackColor = Color.White.copy(alpha = 0.18f),
-                                                            modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(CircleShape)
-                                                        )
                                                     }
                                                 }
                                             }
@@ -965,10 +980,13 @@ fun DeckCorePS5Shell() {
                             }
 
                             1 -> LiveSteamCatalogTab(audio = audio, onAddGame = { newEntry ->
-                                games.add(newEntry)
-                                selectedGameIndex = games.lastIndex
+                                if (games.none { it.title.equals(newEntry.title, ignoreCase = true) }) {
+                                    games.add(newEntry)
+                                    DeckCoreStorage.saveGames(context, games.drop(2))
+                                }
+                                selectedGameIndex = games.indexOfFirst { it.title.equals(newEntry.title, ignoreCase = true) }.coerceAtLeast(2)
                                 topTab = 0
-                                statusToast = "Добавлено: ${newEntry.title}"
+                                statusToast = "В библиотеке: ${newEntry.title}"
                             })
 
                             2 -> CommunityForumTab(audio = audio)
@@ -976,7 +994,6 @@ fun DeckCorePS5Shell() {
                     }
                 }
 
-                // Нижняя кнопка вызова Control Center PS5
                 Surface(
                     onClick = {
                         if (showControlCenter) audio.sideMenuOut() else audio.sideMenuIn()
@@ -999,7 +1016,6 @@ fun DeckCorePS5Shell() {
                     }
                 }
 
-                // Нижняя выезжающая панель Control Center PS5 (как на 02:19 видео)
                 AnimatedVisibility(
                     visible = showControlCenter,
                     enter = fadeIn(tween(240)) + slideInVertically(tween(260)) { it / 2 },
@@ -1370,10 +1386,11 @@ fun LiveSteamCatalogTab(audio: Ps5AudioEngine, onAddGame: (GameEntry) -> Unit) {
                                     selectedPackageGame = item
                                 },
                                 shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
-                                modifier = Modifier.fillMaxWidth().height(32.dp)
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF0F172A)),
+                                modifier = Modifier.fillMaxWidth().height(34.dp)
                             ) {
-                                Text("Выбрать пакет", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("Выбрать пакет", color = Color(0xFF0F172A), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                         }
                     }
