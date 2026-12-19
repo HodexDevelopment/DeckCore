@@ -3,201 +3,201 @@ package com.deckcore.emu
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
+import java.util.Locale
 
 data class ValidationItem(
     val fileName: String,
-    val status: String,
     val isValid: Boolean,
-    val sizeMb: Double = 0.0,
-    val sha256: String = ""
+    val statusText: String,
+    val sizeBytes: Long,
+    val sha256Short: String = ""
 ) {
     val ok: Boolean get() = isValid
     val relativePath: String get() = fileName
 }
 
-data class GameValidationReport(
+data class ValidationReport(
+    val gameTitle: String,
     val rootPath: String,
     val totalSizeGb: Double,
-    val allPassed: Boolean,
-    val summary: String,
-    val items: List<ValidationItem>
-)
+    val passedCount: Int,
+    val totalCount: Int,
+    val exeSha256: String,
+    val files: List<ValidationItem>
+) {
+    val items: List<ValidationItem> get() = files
+    val allOk: Boolean get() = passedCount == totalCount && totalCount > 0
+}
 
 object GameIntegrityValidator {
 
-    private data class ExpectedCoreFile(
+    private data class ExpectedSpec(
         val name: String,
         val minBytes: Long,
-        val expectedMagic: ByteArray?,
-        val computeHash: Boolean = false
+        val expectedMagic: String // "MZ" для PE или "RPF" для RAGE архивов
     )
 
-    private val rdr2CoreManifest = listOf(
-        ExpectedCoreFile("RDR2.exe", 50L * 1024 * 1024, byteArrayOf(0x4D, 0x5A), computeHash = true),
-        ExpectedCoreFile("vulkan-1.dll", 500L * 1024, byteArrayOf(0x4D, 0x5A)),
-        ExpectedCoreFile("amd_ags_x64.dll", 50L * 1024, byteArrayOf(0x4D, 0x5A)),
-        ExpectedCoreFile("bink2w64.dll", 200L * 1024, byteArrayOf(0x4D, 0x5A)),
-        ExpectedCoreFile("oo2core_5_win64.dll", 500L * 1024, byteArrayOf(0x4D, 0x5A)),
-        ExpectedCoreFile("shaders_x64.rpf", 100L * 1024 * 1024, byteArrayOf(0x52, 0x50, 0x46)),
-        ExpectedCoreFile("levels_0.rpf", 1024L * 1024 * 1024, byteArrayOf(0x52, 0x50, 0x46)),
-        ExpectedCoreFile("textures_0.rpf", 1024L * 1024 * 1024, byteArrayOf(0x52, 0x50, 0x46)),
-        ExpectedCoreFile("textures_1.rpf", 1024L * 1024 * 1024, byteArrayOf(0x52, 0x50, 0x46)),
-        ExpectedCoreFile("update_1.rpf", 500L * 1024 * 1024, byteArrayOf(0x52, 0x50, 0x46)),
-        ExpectedCoreFile("update_4.rpf", 500L * 1024 * 1024, byteArrayOf(0x52, 0x50, 0x46))
+    private val rdr2Specs = listOf(
+        ExpectedSpec("RDR2.exe", 50L * 1024 * 1024, "MZ"),
+        ExpectedSpec("vulkan-1.dll", 500L * 1024, "MZ"),
+        ExpectedSpec("amd_ags_x64.dll", 50L * 1024, "MZ"),
+        ExpectedSpec("bink2w64.dll", 100L * 1024, "MZ"),
+        ExpectedSpec("oo2core_5_win64.dll", 100L * 1024, "MZ"),
+        ExpectedSpec("shaders_x64.rpf", 100L * 1024 * 1024, "RPF"),
+        ExpectedSpec("textures_0.rpf", 1024L * 1024 * 1024, "RPF"),
+        ExpectedSpec("textures_1.rpf", 1024L * 1024 * 1024, "RPF"),
+        ExpectedSpec("update_1.rpf", 500L * 1024 * 1024, "RPF"),
+        ExpectedSpec("update_3.rpf", 50L * 1024 * 1024, "RPF"),
+        ExpectedSpec("update_4.rpf", 500L * 1024 * 1024, "RPF"),
+        ExpectedSpec("levels_0.rpf", 500L * 1024 * 1024, "RPF")
     )
 
-    fun validateGameDirectory(exeOrDirPath: String): List<ValidationItem> {
-        return verifyDirectory(exeOrDirPath).items
+    fun verifyDirectory(pathOrUri: String, gameTitle: String = "Red Dead Redemption 2"): ValidationReport {
+        return validateGameDirectory(pathOrUri, gameTitle)
     }
 
-    fun verifyDirectory(exeOrDirPath: String): GameValidationReport {
-        val initialFile = File(exeOrDirPath)
-        val baseDir = when {
-            !initialFile.exists() -> File("/storage/emulated/0/Games/RDR2")
-            initialFile.isDirectory -> initialFile
-            else -> initialFile.parentFile ?: File("/storage/emulated/0/Games/RDR2")
-        }
-
-        val gameRoot = findExeRoot(baseDir, "RDR2.exe") ?: baseDir
-        if (!gameRoot.exists() || !gameRoot.isDirectory) {
-            return GameValidationReport(
-                rootPath = gameRoot.absolutePath,
+    fun validateGameDirectory(pathOrUri: String, gameTitle: String = "Red Dead Redemption 2"): ValidationReport {
+        val rootDir = resolveGameRoot(pathOrUri)
+        if (rootDir == null || !rootDir.exists()) {
+            return ValidationReport(
+                gameTitle = gameTitle,
+                rootPath = pathOrUri,
                 totalSizeGb = 0.0,
-                allPassed = false,
-                summary = "Папка игры не найдена: ${gameRoot.absolutePath}",
-                items = listOf(
-                    ValidationItem(
-                        fileName = gameRoot.name,
-                        status = "ОТСУТСТВУЕТ ПАПКА",
-                        isValid = false
-                    )
-                )
+                passedCount = 0,
+                totalCount = rdr2Specs.size,
+                exeSha256 = "Папка игры не найдена",
+                files = rdr2Specs.map {
+                    ValidationItem(it.name, false, "ОТСУТСТВУЕТ (папка не найдена)", 0L)
+                }
             )
         }
 
-        val allFiles = gameRoot.walkTopDown().filter { it.isFile }.toList()
-        val totalBytes = allFiles.sumOf { it.length() }
-        val totalGb = totalBytes / (1024.0 * 1024.0 * 1024.0)
-
-        val results = mutableListOf<ValidationItem>()
-        var allValid = true
-
-        for (spec in rdr2CoreManifest) {
-            val found = allFiles.firstOrNull { it.name.equals(spec.name, ignoreCase = true) }
-            if (found == null) {
-                allValid = false
-                results.add(
-                    ValidationItem(
-                        fileName = spec.name,
-                        status = "ОТСУТСТВУЕТ",
-                        isValid = false
-                    )
-                )
-                continue
+        val allFilesMap = HashMap<String, File>()
+        var totalBytes = 0L
+        rootDir.walkTopDown().forEach { f ->
+            if (f.isFile) {
+                totalBytes += f.length()
+                allFilesMap[f.name.lowercase(Locale.ROOT)] = f
             }
-
-            val sizeBytes = found.length()
-            val sizeMb = sizeBytes / (1024.0 * 1024.0)
-            if (sizeBytes < spec.minBytes) {
-                allValid = false
-                results.add(
-                    ValidationItem(
-                        fileName = spec.name,
-                        status = "ОБРЕЗАН (${String.format("%.1f", sizeMb)} МБ)",
-                        isValid = false,
-                        sizeMb = sizeMb
-                    )
-                )
-                continue
-            }
-
-            if (spec.expectedMagic != null && !checkMagicHeader(found, spec.expectedMagic)) {
-                allValid = false
-                results.add(
-                    ValidationItem(
-                        fileName = spec.name,
-                        status = "БИТЫЙ ЗАГОЛОВОК",
-                        isValid = false,
-                        sizeMb = sizeMb
-                    )
-                )
-                continue
-            }
-
-            val hashHex = if (spec.computeHash) computeSha256Short(found) else ""
-            val statusLabel = if (hashHex.isNotEmpty()) {
-                "OK (${String.format("%.1f", sizeMb)} МБ • SHA256: $hashHex)"
-            } else {
-                "OK (${String.format("%.1f", sizeMb)} МБ)"
-            }
-
-            results.add(
-                ValidationItem(
-                    fileName = spec.name,
-                    status = statusLabel,
-                    isValid = true,
-                    sizeMb = sizeMb,
-                    sha256 = hashHex
-                )
-            )
         }
 
-        val summary = if (allValid) {
-            "Все ${results.size} ключевых файлов проверены (${String.format("%.2f", totalGb)} ГБ)"
+        val results = ArrayList<ValidationItem>()
+        var passed = 0
+        var exeHashFull = "Не вычислен"
+
+        val isRdr2 = gameTitle.contains("Red Dead", ignoreCase = true) ||
+                allFilesMap.containsKey("rdr2.exe")
+
+        if (isRdr2) {
+            for (spec in rdr2Specs) {
+                val found = allFilesMap[spec.name.lowercase(Locale.ROOT)]
+                if (found == null || !found.exists()) {
+                    results.add(ValidationItem(spec.name, false, "ОТСУТСТВУЕТ", 0L))
+                    continue
+                }
+                val size = found.length()
+                if (size < spec.minBytes) {
+                    val mb = size / (1024 * 1024)
+                    results.add(ValidationItem(spec.name, false, "ОБРЕЗАН ($mb МБ)", size))
+                    continue
+                }
+                val magicOk = checkMagicHeader(found, spec.expectedMagic)
+                if (!magicOk) {
+                    results.add(ValidationItem(spec.name, false, "ПОВРЕЖДЁН ЗАГОЛОВОК (${spec.expectedMagic})", size))
+                    continue
+                }
+
+                val hash = if (spec.name.equals("RDR2.exe", ignoreCase = true)) {
+                    val full = computeSha256(found)
+                    exeHashFull = full
+                    full.take(16) + "..."
+                } else {
+                    computeHeaderSha256(found)
+                }
+
+                passed++
+                val sizeLabel = if (size >= 1024L * 1024 * 1024) {
+                    String.format(Locale.US, "%.2f ГБ", size / (1024.0 * 1024.0 * 1024.0))
+                } else {
+                    "${size / (1024 * 1024)} МБ"
+                }
+                results.add(ValidationItem(spec.name, true, "OK • $sizeLabel • ${spec.expectedMagic}", size, hash))
+            }
         } else {
-            val badCount = results.count { !it.isValid }
-            "Найдены проблемы в $badCount из ${results.size} файлов (${String.format("%.2f", totalGb)} ГБ)"
+            val exeFile = allFilesMap.values.firstOrNull { it.name.endsWith(".exe", ignoreCase = true) }
+            if (exeFile != null && exeFile.length() > 1024 && checkMagicHeader(exeFile, "MZ")) {
+                exeHashFull = computeSha256(exeFile)
+                passed = 1
+                results.add(ValidationItem(exeFile.name, true, "OK • MZ PE • ${exeFile.length() / 1024} КБ", exeFile.length(), exeHashFull.take(16) + "..."))
+            } else {
+                results.add(ValidationItem("Исполняемый файл (.exe)", false, "НЕ НАЙДЕН ИЛИ ПОВРЕЖДЁН", 0L))
+            }
         }
 
-        return GameValidationReport(
-            rootPath = gameRoot.absolutePath,
-            totalSizeGb = totalGb,
-            allPassed = allValid,
-            summary = summary,
-            items = results
+        return ValidationReport(
+            gameTitle = gameTitle,
+            rootPath = rootDir.absolutePath,
+            totalSizeGb = totalBytes / (1024.0 * 1024.0 * 1024.0),
+            passedCount = passed,
+            totalCount = results.size,
+            exeSha256 = exeHashFull,
+            files = results
         )
     }
 
-    private fun findExeRoot(dir: File, targetExe: String): File? {
-        if (!dir.exists() || !dir.isDirectory) return null
-        val direct = File(dir, targetExe)
-        if (direct.exists() && direct.isFile) return dir
-        dir.listFiles()?.forEach { child ->
-            if (child.isDirectory) {
-                val sub = findExeRoot(child, targetExe)
-                if (sub != null) return sub
-            }
-        }
+    private fun resolveGameRoot(rawPath: String): File? {
+        val clean = rawPath.removePrefix("file://")
+        val direct = File(clean)
+        if (direct.isFile) return direct.parentFile
+        if (direct.isDirectory) return direct
+
+        val defaultRdr2 = File("/storage/emulated/0/Games/RDR2")
+        if (defaultRdr2.exists()) return defaultRdr2
         return null
     }
 
-    private fun checkMagicHeader(file: File, expected: ByteArray): Boolean {
+    private fun checkMagicHeader(file: File, expected: String): Boolean {
         return try {
             FileInputStream(file).use { fis ->
-                val buf = ByteArray(expected.size)
+                val buf = ByteArray(8)
                 val read = fis.read(buf)
-                if (read < expected.size) return false
-                for (i in expected.indices) {
-                    if (buf[i] != expected[i]) return false
+                if (read < 4) return false
+                when (expected) {
+                    "MZ" -> buf[0] == 0x4D.toByte() && buf[1] == 0x5A.toByte()
+                    "RPF" -> buf[0] == 0x52.toByte() && buf[1] == 0x50.toByte() && buf[2] == 0x46.toByte()
+                    else -> true
                 }
-                true
             }
         } catch (_: Exception) {
             false
         }
     }
 
-    private fun computeSha256Short(file: File): String {
+    private fun computeSha256(file: File): String {
         return try {
             val digest = MessageDigest.getInstance("SHA-256")
             FileInputStream(file).use { fis ->
                 val buffer = ByteArray(1024 * 1024)
-                var bytesRead: Int
-                while (fis.read(buffer).also { bytesRead = it } != -1) {
-                    digest.update(buffer, 0, bytesRead)
+                var read: Int
+                while (fis.read(buffer).also { read = it } != -1) {
+                    digest.update(buffer, 0, read)
                 }
             }
-            digest.digest().take(6).joinToString("") { "%02x".format(it) }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            "Ошибка чтения"
+        }
+    }
+
+    private fun computeHeaderSha256(file: File): String {
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { fis ->
+                val buffer = ByteArray(256 * 1024)
+                val read = fis.read(buffer)
+                if (read > 0) digest.update(buffer, 0, read)
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }.take(12) + "..."
         } catch (_: Exception) {
             "err"
         }
