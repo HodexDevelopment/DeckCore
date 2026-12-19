@@ -833,7 +833,7 @@ fun DeckCorePS5Shell() {
                                                 appendLine("SHA-256 EXE: ${res.exeSha256.take(24)}...")
                                             }
                                             appendLine()
-                                            res.items.forEach { item ->
+                                            res.items.forEach { item: ValidationItem ->
                                                 val mark = if (item.ok) "✅" else "❌"
                                                 appendLine("$mark ${item.relativePath} (${item.status})")
                                             }
