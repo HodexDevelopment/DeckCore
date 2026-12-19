@@ -170,21 +170,33 @@ class Ps5AudioEngine(private val context: Context) {
         }
     }
 
-    fun focusChange() = playRes(R.raw.focus_change, 0.85f)
-    fun bumperEnd() = playRes(R.raw.bumper_end, 0.85f)
-    fun tabChange() = playRes(R.raw.tab_change, 0.90f)
-    fun select() = playRes(R.raw.select, 0.95f)
-    fun back() = playRes(R.raw.back, 0.85f)
-    fun sideMenuIn() = playRes(R.raw.side_menu_fly_in, 0.95f)
-    fun sideMenuOut() = playRes(R.raw.side_menu_fly_out, 0.85f)
-    fun switchOn() = playRes(R.raw.switch_toggle_on, 0.90f)
-    fun switchOff() = playRes(R.raw.switch_toggle_off, 0.90f)
-    fun showModal() = playRes(R.raw.show_modal, 0.90f)
-    fun hideModal() = playRes(R.raw.hide_modal, 0.85f)
-    fun typing() = playRes(R.raw.typing, 0.65f)
-    fun toast() = playRes(R.raw.toast, 0.95f)
-    fun trophy() = playRes(R.raw.achievement_toast, 1.0f)
-    fun launchGame() = playRes(R.raw.launch_game, 1.0f)
+    private fun playByName(vararg names: String, volume: Float = 0.90f) {
+        for (n in names) {
+            val id = context.resources.getIdentifier(n, "raw", context.packageName)
+            if (id != 0) {
+                playRes(id, volume)
+                return
+            }
+        }
+    }
+
+    fun focusChange() = playByName("deck_ui_navigation", "focus_change", volume = 0.85f)
+    fun focusMove() = focusChange()
+    fun bumperEnd() = playByName("deck_ui_bumper_end_02", "deck_ui_bumper_end", "bumper_end", volume = 0.85f)
+    fun tabChange() = playByName("deck_ui_tab_transition_01", "deck_ui_tab_change", "tab_change", volume = 0.90f)
+    fun tabSwitch() = tabChange()
+    fun select() = playByName("deck_ui_default_activation", "select", volume = 0.95f)
+    fun back() = playByName("deck_ui_into_game_detail", "deck_ui_cancel", "back", volume = 0.85f)
+    fun sideMenuIn() = playByName("deck_ui_side_menu_fly_in", "side_menu_fly_in", volume = 0.95f)
+    fun sideMenuOut() = playByName("deck_ui_side_menu_fly_out", "side_menu_fly_out", volume = 0.85f)
+    fun switchOn() = playByName("deck_ui_switch_toggle_on", "switch_toggle_on", volume = 0.90f)
+    fun switchOff() = playByName("deck_ui_switch_toggle_off", "switch_toggle_off", volume = 0.90f)
+    fun showModal() = playByName("deck_ui_show_modal", "show_modal", volume = 0.90f)
+    fun hideModal() = playByName("deck_ui_hide_modal", "hide_modal", volume = 0.85f)
+    fun typing() = playByName("deck_ui_typing", "typing", volume = 0.65f)
+    fun toast() = playByName("deck_ui_toast", "toast", volume = 0.95f)
+    fun trophy() = playByName("deck_ui_achievement_toast", "achievement_toast", volume = 1.0f)
+    fun launchGame() = playByName("deck_ui_launch_game", "launch_game", volume = 1.0f)
 
     fun releaseAll() {
         stopAmbientAndRelease()
