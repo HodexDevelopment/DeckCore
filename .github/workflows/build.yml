@@ -67,10 +67,10 @@ jobs:
           EOF
           tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C /tmp/deckcore_rt .
 
-      - name: Setup Gradle 8.7
+      - name: Setup Gradle 8.5
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.5'
 
       - name: Build Debug APK
         run: |
