@@ -28,7 +28,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -95,10 +94,12 @@ private val DEFAULT_CATALOG = listOf(
 @Composable
 fun LiveSteamCatalogTab(
     existingGames: List<GameEntry>,
-    audio: Ps5AudioEngine,
     onAddCatalogGame: (GameEntry) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val audio = remember { Ps5AudioEngine(context) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -184,7 +185,7 @@ fun LiveSteamCatalogTab(
                                     if (alreadyAdded) Color(0x334ADE80) else Color.White
                                 )
                                 .clickable(enabled = !alreadyAdded) {
-                                    audio.play("deck_ui_toast.wav")
+                                    audio.achievement()
                                     onAddCatalogGame(
                                         GameEntry(
                                             id = item.id,
@@ -220,9 +221,11 @@ fun LiveSteamCatalogTab(
 
 @Composable
 fun CommunityForumTab(
-    audio: Ps5AudioEngine,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val audio = remember { Ps5AudioEngine(context) }
+
     val posts = remember {
         listOf(
             Triple(
@@ -277,7 +280,7 @@ fun CommunityForumTab(
                         .clip(RoundedCornerShape(14.dp))
                         .background(Color(0xCC121926))
                         .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(14.dp))
-                        .clickable { audio.play("deck_ui_navigation.wav") }
+                        .clickable { audio.focusChange() }
                         .padding(14.dp)
                 ) {
                     Text(
@@ -312,8 +315,9 @@ fun CommunityForumTab(
 @Composable
 fun IntegrityCheckModal(
     gameTitle: String,
+    isChecking: Boolean = false,
     report: GameIntegrityValidator.ValidationReport?,
-    onDismiss: () -> Unit
+    onClose: () -> Unit
 ) {
     val itemsList: List<GameIntegrityValidator.ValidationItem> = report?.items ?: emptyList()
     val allPassed = itemsList.isNotEmpty() && itemsList.all { it.isValid }
@@ -322,7 +326,7 @@ fun IntegrityCheckModal(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xD9050811))
-            .clickable(onClick = onDismiss)
+            .clickable(onClick = onClose)
             .padding(28.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -356,7 +360,9 @@ fun IntegrityCheckModal(
                         fontSize = 17.sp
                     )
                     Text(
-                        text = if (allPassed) {
+                        text = if (isChecking) {
+                            "Сканирование архивов игры..."
+                        } else if (allPassed) {
                             "Все ключевые архивы и сигнатуры RPF8 подтверждены"
                         } else {
                             "Отчёт валидатора файлов игры"
@@ -367,7 +373,7 @@ fun IntegrityCheckModal(
                         fontSize = 12.sp
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = onClose) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Закрыть",
@@ -378,53 +384,59 @@ fun IntegrityCheckModal(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                items(items = itemsList) { checkItem: GameIntegrityValidator.ValidationItem ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF1E293B))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (checkItem.isValid) {
-                                Icons.Default.CheckCircle
-                            } else {
-                                Icons.Default.ErrorOutline
-                            },
-                            contentDescription = null,
-                            tint = if (checkItem.isValid) Color(0xFF4ADE80) else Color(0xFFF87171),
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+            if (isChecking) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Color.White)
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(items = itemsList) { checkItem: GameIntegrityValidator.ValidationItem ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF1E293B))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (checkItem.isValid) {
+                                    Icons.Default.CheckCircle
+                                } else {
+                                    Icons.Default.ErrorOutline
+                                },
+                                contentDescription = null,
+                                tint = if (checkItem.isValid) Color(0xFF4ADE80) else Color(0xFFF87171),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = checkItem.fileName,
+                                    color = Color.White,
+                                    fontFamily = SstFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = checkItem.detail,
+                                    color = Color(0xFFCBD5E1),
+                                    fontFamily = SstFontFamily,
+                                    fontWeight = FontWeight.Light,
+                                    fontSize = 11.sp
+                                )
+                            }
                             Text(
-                                text = checkItem.fileName,
-                                color = Color.White,
+                                text = if (checkItem.isValid) "[OK]" else "[ERR]",
+                                color = if (checkItem.isValid) Color(0xFF4ADE80) else Color(0xFFF87171),
                                 fontFamily = SstFontFamily,
                                 fontWeight = FontWeight.Medium,
-                                fontSize = 13.sp
-                            )
-                            Text(
-                                text = checkItem.detail,
-                                color = Color(0xFFCBD5E1),
-                                fontFamily = SstFontFamily,
-                                fontWeight = FontWeight.Light,
-                                fontSize = 11.sp
+                                fontSize = 12.sp
                             )
                         }
-                        Text(
-                            text = if (checkItem.isValid) "[OK]" else "[ERR]",
-                            color = if (checkItem.isValid) Color(0xFF4ADE80) else Color(0xFFF87171),
-                            fontFamily = SstFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 12.sp
-                        )
                     }
                 }
             }
@@ -436,12 +448,12 @@ fun IntegrityCheckModal(
 fun TrophiesAndSettingsModal(
     selectedGame: GameEntry?,
     initialTab: Int = 0,
-    audio: Ps5AudioEngine,
-    onDismiss: () -> Unit
+    onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    val audio = remember { Ps5AudioEngine(context) }
     var tab by remember { mutableIntStateOf(initialTab) }
-    val prefs = remember { context.getSharedPreferences("deckcore_prefs", Context.MODE_PRIVATE) }
+    val prefs = remember { context.getSharedPreferences("deckcore_steam_prefs", Context.MODE_PRIVATE) }
     var steamName by remember {
         mutableStateOf(prefs.getString("steam_nickname", "Гость DeckCore") ?: "Гость DeckCore")
     }
@@ -450,7 +462,7 @@ fun TrophiesAndSettingsModal(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xD9050811))
-            .clickable(onClick = onDismiss)
+            .clickable(onClick = onClose)
             .padding(28.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -476,7 +488,7 @@ fun TrophiesAndSettingsModal(
                                 .clip(CircleShape)
                                 .background(if (active) Color.White else Color(0xFF1E293B))
                                 .clickable {
-                                    audio.play("deck_ui_navigation.wav")
+                                    audio.tabChange()
                                     tab = idx
                                 }
                                 .padding(horizontal = 14.dp, vertical = 6.dp)
@@ -492,7 +504,7 @@ fun TrophiesAndSettingsModal(
                     }
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = onClose) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Закрыть",
@@ -549,11 +561,14 @@ fun TrophiesAndSettingsModal(
                                 fontSize = 15.sp
                             )
                         }
+                        val specsText = listOf(
+                            "• Транслятор CPU: Box64 ARM64 (скомпилирован под Cortex-A725)",
+                            "• Рендер GPU: DXVK-Sarek + Vortek Vulkan (Mali-G720 MC7)",
+                            "• Апскейл: AMD FSR 2.0 Quality • Лимит кадров: 30 FPS",
+                            "• Память: режим Zero-RAM (полная выгрузка UI при запуске игры)"
+                        ).joinToString("\\n")
                         Text(
-                            text = "• Транслятор CPU: Box64 ARM64 (скомпилирован под Cortex-A725)
-• Рендер GPU: DXVK-Sarek + Vortek Vulkan (Mali-G720 MC7)
-• Апскейл: AMD FSR 2.0 Quality • Лимит кадров: 30 FPS
-• Память: режим Zero-RAM (полная выгрузка UI при запуске игры)",
+                            text = specsText,
                             color = Color(0xFFCBD5E1),
                             fontFamily = SstFontFamily,
                             fontWeight = FontWeight.Light,
@@ -585,7 +600,7 @@ fun TrophiesAndSettingsModal(
                                 .clip(CircleShape)
                                 .background(Color.White)
                                 .clickable {
-                                    audio.play("deck_ui_toast.wav")
+                                    audio.defaultActivation()
                                     val openIdUrl = "https://steamcommunity.com/openid/login" +
                                         "?openid.ns=http://specs.openid.net/auth/2.0" +
                                         "&openid.mode=checkid_setup" +
