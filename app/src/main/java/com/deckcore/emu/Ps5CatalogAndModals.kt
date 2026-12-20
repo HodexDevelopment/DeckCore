@@ -475,7 +475,7 @@ fun IntegrityCheckModal(
                         )
                     }
                 } else {
-                    val itemsList: List<GameIntegrityValidator.ValidationItem> =
+                    val itemsList: List<GameIntegrityValidator.FileCheckResult> =
                         report?.items ?: emptyList()
 
                     if (itemsList.isEmpty()) {
@@ -502,14 +502,14 @@ fun IntegrityCheckModal(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = item.fileName,
+                                            text = item.name,
                                             fontFamily = SstFontFamily,
                                             fontWeight = FontWeight.Medium,
                                             fontSize = 13.sp,
                                             color = Color.White
                                         )
                                         Text(
-                                            text = item.detail,
+                                            text = item.message,
                                             fontFamily = SstFontFamily,
                                             fontWeight = FontWeight.Light,
                                             fontSize = 11.sp,
@@ -517,11 +517,11 @@ fun IntegrityCheckModal(
                                         )
                                     }
                                     Text(
-                                        text = if (item.isValid) "[OK]" else "[ERR]",
+                                        text = if (item.ok) "[OK]" else "[ERR]",
                                         fontFamily = SstFontFamily,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.sp,
-                                        color = if (item.isValid) Color(0xFF4ADE80) else Color(0xFFF87171)
+                                        color = if (item.ok) Color(0xFF4ADE80) else Color(0xFFF87171)
                                     )
                                 }
                             }
