@@ -3,6 +3,7 @@ package com.deckcore.emu
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,10 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,51 +22,59 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 
 data class CatalogItem(
-    val appId: String,
+    val id: String,
+    val steamAppId: String,
     val title: String,
     val genre: String,
-    val sizeLabel: String,
-    val presetInfo: String,
+    val sizeInfo: String,
     val coverUrl: String,
     val heroUrl: String,
-    val defaultExePath: String
+    val defaultExePath: String,
+    val recommendedProfile: String
 )
 
-private val DeckCoreCatalogItems = listOf(
+private val DeckCoreCatalogList = listOf(
     CatalogItem(
-        appId = "1174180",
+        id = "rdr2",
+        steamAppId = "1174180",
         title = "Red Dead Redemption 2",
-        genre = "Экшен • Открытый мир • Rockstar",
-        sizeLabel = "72.5 ГБ",
-        presetInfo = "PS5 Quality Lite • 30 FPS Lock • Mali-G720",
+        genre = "Action / Open World • RAGE Engine",
+        sizeInfo = "72.5 GB • PS5 Quality Lite (30 FPS)",
         coverUrl = "https://cdn.cloudflare.steamstatic.com/steam/apps/1174180/library_600x900.jpg",
         heroUrl = "https://cdn.cloudflare.steamstatic.com/steam/apps/1174180/library_hero.jpg",
-        defaultExePath = "/storage/emulated/0/Games/RDR2/RDR2.exe"
+        defaultExePath = "/storage/emulated/0/Games/RDR2/RDR2.exe",
+        recommendedProfile = "PS5 Quality Lite (30 FPS / <=39C)"
     ),
     CatalogItem(
-        appId = "271590",
+        id = "gtav",
+        steamAppId = "271590",
         title = "Grand Theft Auto V",
-        genre = "Экшен • Открытый мир • Rockstar",
-        sizeLabel = "112.0 ГБ",
-        presetInfo = "PS5 Quality Lite • 30 FPS Lock • Mali-G720",
+        genre = "Action / Open World • RAGE Engine",
+        sizeInfo = "68.0 GB • Console High (30-60 FPS)",
         coverUrl = "https://cdn.cloudflare.steamstatic.com/steam/apps/271590/library_600x900.jpg",
         heroUrl = "https://cdn.cloudflare.steamstatic.com/steam/apps/271590/library_hero.jpg",
-        defaultExePath = "/storage/emulated/0/Games/GTAV/GTA5.exe"
+        defaultExePath = "/storage/emulated/0/Games/GTAV/GTA5.exe",
+        recommendedProfile = "Console Balanced (30 FPS)"
     ),
     CatalogItem(
-        appId = "268910",
+        id = "cuphead",
+        steamAppId = "268910",
         title = "Cuphead",
-        genre = "Платформер • Босс-раш • Studio MDHR",
-        sizeLabel = "4.2 ГБ",
-        presetInfo = "Native 60 FPS • Ultra Crisp • Low Power",
+        genre = "Run & Gun / Indie • Unity Engine",
+        sizeInfo = "4.2 GB • Native 60 FPS",
         coverUrl = "https://cdn.cloudflare.steamstatic.com/steam/apps/268910/header.jpg",
         heroUrl = "https://cdn.cloudflare.steamstatic.com/steam/apps/268910/library_hero.jpg",
-        defaultExePath = "/storage/emulated/0/Games/Cuphead/Cuphead.exe"
+        defaultExePath = "/storage/emulated/0/Games/Cuphead/Cuphead.exe",
+        recommendedProfile = "Native 60 FPS Ultra"
     )
 )
 
@@ -78,252 +84,269 @@ fun LiveSteamCatalogTab(
     audio: Ps5AudioEngine,
     onAddCatalogGame: (GameEntry) -> Unit
 ) {
-    val existingTitles = remember(existingGames) {
-        existingGames.map { it.title.lowercase().trim() }.toSet()
+    val context = LocalContext.current
+    var searchQuery by remember { mutableStateOf("") }
+
+    val filtered = remember(searchQuery) {
+        if (searchQuery.isBlank()) DeckCoreCatalogList
+        else DeckCoreCatalogList.filter {
+            it.title.contains(searchQuery, ignoreCase = true) ||
+                it.genre.contains(searchQuery, ignoreCase = true)
+        }
     }
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 36.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(bottom = 84.dp)
+            .padding(horizontal = 24.dp, vertical = 8.dp)
     ) {
-        item {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
             Text(
-                text = "Каталог DeckCore • Профили оптимизации под Poco X7 Pro (Mali-G720)",
-                color = Color(0xFFB8C7E0),
+                text = "Каталог DeckCore",
+                color = Color.White,
                 fontFamily = SstFontFamily,
-                fontWeight = FontWeight.Normal,
-                fontSize = 14.sp
+                fontWeight = FontWeight.Medium,
+                fontSize = 22.sp
             )
-        }
-        items(DeckCoreCatalogItems) { item ->
-            val alreadyAdded = existingTitles.contains(item.title.lowercase().trim())
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xCC0D1626))
-                    .border(1.dp, Color(0x336699FF), RoundedCornerShape(16.dp))
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AsyncImage(
-                    model = item.coverUrl,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .width(120.dp)
-                        .height(72.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1A253A))
-                )
-                Spacer(modifier = Modifier.width(16.dp))
-                Column(modifier = Modifier.weight(1f)) {
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                singleLine = true,
+                placeholder = {
                     Text(
-                        text = item.title,
-                        color = Color.White,
+                        text = "Поиск по каталогу...",
+                        color = Color.White.copy(alpha = 0.5f),
                         fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "${item.genre} • ${item.sizeLabel}",
-                        color = Color(0xFF9EB2D1),
-                        fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 12.sp
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = item.presetInfo,
-                        color = Color(0xFF66B2FF),
-                        fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 12.sp
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Button(
-                    onClick = {
-                        if (!alreadyAdded) {
-                            audio.play("deck_ui_toast.wav")
-                            onAddCatalogGame(
-                                GameEntry(
-                                    id = "steam_${item.appId}",
-                                    title = item.title,
-                                    subtitle = item.genre,
-                                    coverUrl = item.coverUrl,
-                                    heroUrl = item.heroUrl,
-                                    exePath = item.defaultExePath,
-                                    storyPercent = 0,
-                                    currentChapter = "Пролог",
-                                    playTimeHours = 0f,
-                                    trophiesUnlocked = 0,
-                                    trophiesTotal = 52,
-                                    trophies = emptyList()
-                                )
-                            )
-                        }
-                    },
-                    enabled = !alreadyAdded,
-                    shape = RoundedCornerShape(22.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (alreadyAdded) Color(0xFF283447) else Color.White,
-                        contentColor = if (alreadyAdded) Color(0xFF8CA0BF) else Color.Black
-                    )
-                ) {
-                    Text(
-                        text = if (alreadyAdded) "В библиотеке" else "Добавить",
-                        fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
                     )
+                },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedBorderColor = Color.White.copy(alpha = 0.7f),
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
+                ),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .width(260.dp)
+                    .height(48.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            items(
+                items = filtered,
+                key = { item: CatalogItem -> item.id }
+            ) { item: CatalogItem ->
+                val alreadyAdded = existingGames.any { g: GameEntry ->
+                    g.title.equals(item.title, ignoreCase = true) || g.id == item.id
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xCC121722))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(item.coverUrl)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .width(96.dp)
+                            .height(64.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF1E2636))
+                    )
+
+                    Spacer(modifier = Modifier.width(14.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.title,
+                            color = Color.White,
+                            fontFamily = SstFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 16.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = item.genre,
+                            color = Color(0xFFB5C4DF),
+                            fontFamily = SstFontFamily,
+                            fontSize = 12.sp
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = item.sizeInfo,
+                            color = Color(0xFF7FD1FF),
+                            fontFamily = SstFontFamily,
+                            fontSize = 11.sp
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Button(
+                        onClick = {
+                            if (!alreadyAdded) {
+                                audio.play("deck_ui_toast.wav")
+                                onAddCatalogGame(
+                                    GameEntry(
+                                        id = item.id,
+                                        title = item.title,
+                                        subtitle = item.recommendedProfile,
+                                        coverUrl = item.coverUrl,
+                                        heroUrl = item.heroUrl,
+                                        exePath = item.defaultExePath,
+                                        storyPercent = 0,
+                                        currentChapter = "Пролог",
+                                        playTimeHours = 0f,
+                                        trophiesUnlocked = 0,
+                                        trophiesTotal = 52,
+                                        trophies = emptyList()
+                                    )
+                                )
+                            }
+                        },
+                        enabled = !alreadyAdded,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (alreadyAdded) Color.White.copy(alpha = 0.12f) else Color.White,
+                            contentColor = if (alreadyAdded) Color.White.copy(alpha = 0.6f) else Color.Black
+                        ),
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Text(
+                            text = if (alreadyAdded) "В библиотеке" else "Добавить",
+                            fontFamily = SstFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-private data class CommunityPost(
+data class ForumPostItem(
+    val id: String,
     val author: String,
     val device: String,
+    val gameTitle: String,
     val badge: String,
-    val body: String,
-    val metrics: String
+    val body: String
 )
 
-private val SampleCommunityPosts = listOf(
-    CommunityPost(
-        author = "Arthur_Omsk55",
-        device = "Poco X7 Pro • Dimensity 8400 Ultra (8 ГБ)",
-        badge = "PS5 Quality Lite",
-        body = "Протестировал пролог в Колтере на профиле PS5 Quality Lite: текстуры High, объёмный свет Medium, FSR 2.0 Quality. Картинка сочная, без мыла!",
-        metrics = "30 FPS стабильно • 38.4°C • ~3.8 ч от батареи"
+private val SampleForumPosts = listOf(
+    ForumPostItem(
+        id = "p1",
+        author = "Artem_Omsk",
+        device = "Poco X7 Pro • Dimensity 8400 Ultra",
+        gameTitle = "Red Dead Redemption 2",
+        badge = "PS5 Quality Lite • 30 FPS",
+        body = "На профиле PS5 Quality Lite (текстуры High, тени Medium, FSR 2.0 Quality) Пролог идёт ровно в 30 FPS, температура 38.4°C."
     ),
-    CommunityPost(
-        author = "MaliVulkanDev",
-        device = "Mali-G720 MC7 • Box64 + Vortek",
-        badge = "RPF8 Verified",
-        body = "Для корректной компиляции шейдеров RDR2 на 8 ГБ ОЗУ обязательно запускать с выгрузкой UI (Zero-RAM) и флагом -ignorepipelinecache.",
-        metrics = "RAM Peak: 6.4 ГБ • Zero OOM"
+    ForumPostItem(
+        id = "p2",
+        author = "Dmitry_Mali",
+        device = "Mali-G720 MC7 • 8 GB RAM",
+        gameTitle = "Grand Theft Auto V",
+        badge = "Console Balanced • 30 FPS",
+        body = "Режим Zero-RAM освобождает почти 450 МБ оперативки перед стартом — вылетов при загрузке города больше нет."
+    ),
+    ForumPostItem(
+        id = "p3",
+        author = "Cuphead_Runner",
+        device = "Android 15 • HyperOS 2.0",
+        gameTitle = "Cuphead",
+        badge = "Native 60 FPS",
+        body = "Прошёл весь первый остров на DualSense без единого фриза, задержка ввода минимальная."
     )
 )
 
 @Composable
 fun CommunityForumTab(audio: Ps5AudioEngine) {
-    var likes by remember { mutableStateOf(mapOf(0 to 24, 1 to 19)) }
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 36.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(bottom = 84.dp)
+            .padding(horizontal = 24.dp, vertical = 8.dp)
     ) {
-        item {
-            Text(
-                text = "Сообщество DeckCore • Отчёты игроков и пресеты производительности",
-                color = Color(0xFFB8C7E0),
-                fontFamily = SstFontFamily,
-                fontWeight = FontWeight.Normal,
-                fontSize = 14.sp
-            )
-        }
-        items(SampleCommunityPosts.size) { index ->
-            val post = SampleCommunityPosts[index]
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xCC0D1626))
-                    .border(1.dp, Color(0x336699FF), RoundedCornerShape(16.dp))
-                    .padding(16.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(Color(0xFF2B6CB0), Color(0xFF4299E1)))),
-                        contentAlignment = Alignment.Center
+        Text(
+            text = "Сообщество DeckCore",
+            color = Color.White,
+            fontFamily = SstFontFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = 22.sp
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            items(
+                items = SampleForumPosts,
+                key = { post: ForumPostItem -> post.id }
+            ) { post: ForumPostItem ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xCC121722))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+                        .clickable { audio.play("deck_ui_navigation.wav") }
+                        .padding(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = post.author.take(1),
-                            color = Color.White,
-                            fontFamily = SstFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = post.author,
                             color = Color.White,
                             fontFamily = SstFontFamily,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             fontSize = 15.sp
                         )
                         Text(
-                            text = post.device,
-                            color = Color(0xFF8CA0BF),
-                            fontFamily = SstFontFamily,
-                            fontWeight = FontWeight.Normal,
-                            fontSize = 12.sp
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0x333B82F6))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
                             text = post.badge,
-                            color = Color(0xFF7CC4FA),
+                            color = Color(0xFF7FD1FF),
                             fontFamily = SstFontFamily,
-                            fontWeight = FontWeight.Medium,
                             fontSize = 11.sp
                         )
                     }
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = post.body,
-                    color = Color(0xFFE2E8F0),
-                    fontFamily = SstFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 14.sp
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
                     Text(
-                        text = post.metrics,
-                        color = Color(0xFF68D391),
+                        text = "${post.device} • ${post.gameTitle}",
+                        color = Color(0xFF9FB0CE),
                         fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 12.sp
+                        fontSize = 11.sp
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "♥ ${likes[index] ?: 0}",
-                        color = Color(0xFF90CDF4),
+                        text = post.body,
+                        color = Color.White.copy(alpha = 0.9f),
                         fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                audio.play("deck_ui_navigation.wav")
-                                val current = likes[index] ?: 0
-                                likes = likes + (index to current + 1)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                        fontSize = 13.sp
                     )
                 }
             }
@@ -335,111 +358,109 @@ fun CommunityForumTab(audio: Ps5AudioEngine) {
 fun IntegrityCheckModal(
     gameTitle: String,
     report: GameIntegrityValidator.IntegrityReport?,
-    audio: Ps5AudioEngine,
     onClose: () -> Unit
 ) {
-    val items = report?.items ?: emptyList()
-    val allOk = items.isNotEmpty() && items.all { it.ok }
+    val itemsList: List<GameIntegrityValidator.FileCheckResult> = report?.items ?: emptyList()
+    val allOk: Boolean = report?.allPassed ?: false
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xD9050A14))
-            .clickable {
-                audio.play("deck_ui_out_of_game_detail.wav")
-                onClose()
-            },
-        contentAlignment = Alignment.Center
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .widthIn(max = 620.dp)
-                .fillMaxWidth(0.86f)
-                .heightIn(max = 420.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(Color(0xF20F192B))
-                .border(1.dp, Color(0x4D6699FF), RoundedCornerShape(20.dp))
-                .clickable(enabled = false) {}
-                .padding(22.dp)
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.78f)),
+            contentAlignment = Alignment.Center
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.76f)
+                    .fillMaxHeight(0.82f)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xF2101520))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(22.dp))
+                    .padding(20.dp)
             ) {
-                Column {
-                    Text(
-                        text = "Проверка целостности: $gameTitle",
-                        color = Color.White,
-                        fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
-                    )
-                    Text(
-                        text = if (allOk) "Все ключевые архивы и заголовки RPF8 в порядке" else "Проверка структуры игровых архивов",
-                        color = if (allOk) Color(0xFF68D391) else Color(0xFF9EB2D1),
-                        fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 13.sp
-                    )
-                }
-                Button(
-                    onClick = {
-                        audio.play("deck_ui_out_of_game_detail.wav")
-                        onClose()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = Color.Black
-                    ),
-                    shape = RoundedCornerShape(20.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Закрыть",
-                        fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(14.dp))
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(items) { checkItem ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0x99162238))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = checkItem.name,
-                                color = Color.White,
-                                fontFamily = SstFontFamily,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 14.sp
-                            )
-                            Text(
-                                text = checkItem.message,
-                                color = Color(0xFF9EB2D1),
-                                fontFamily = SstFontFamily,
-                                fontWeight = FontWeight.Normal,
-                                fontSize = 12.sp
-                            )
-                        }
+                    Column {
                         Text(
-                            text = if (checkItem.ok) "[OK]" else "[WARN]",
-                            color = if (checkItem.ok) Color(0xFF68D391) else Color(0xFFF6AD55),
+                            text = "Проверка целостности: $gameTitle",
+                            color = Color.White,
                             fontFamily = SstFontFamily,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 18.sp
+                        )
+                        Text(
+                            text = report?.summary ?: if (allOk) "Все ключевые архивы и исполняемые файлы в порядке" else "Обнаружены предупреждения в файлах",
+                            color = if (allOk) Color(0xFF69F0AE) else Color(0xFFFFD54F),
+                            fontFamily = SstFontFamily,
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    Button(
+                        onClick = onClose,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White,
+                            contentColor = Color.Black
+                        ),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Text(
+                            text = "Закрыть",
+                            fontFamily = SstFontFamily,
+                            fontWeight = FontWeight.Medium,
                             fontSize = 13.sp
                         )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(
+                        items = itemsList
+                    ) { checkItem: GameIntegrityValidator.FileCheckResult ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = checkItem.name,
+                                    color = Color.White,
+                                    fontFamily = SstFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = checkItem.message,
+                                    color = Color(0xFFB0C0DC),
+                                    fontFamily = SstFontFamily,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Text(
+                                text = if (checkItem.ok) "[OK]" else "[!]",
+                                color = if (checkItem.ok) Color(0xFF69F0AE) else Color(0xFFFF8A80),
+                                fontFamily = SstFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 13.sp
+                            )
+                        }
                     }
                 }
             }
@@ -455,163 +476,172 @@ fun TrophiesAndSettingsModal(
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("deckcore_prefs", Context.MODE_PRIVATE) }
-    var steamNick by remember { mutableStateOf(prefs.getString("steam_nick", "Не привязан") ?: "Не привязан") }
+    var steamNick by remember { mutableStateOf(prefs.getString("steam_nick", "Игрок PS5 / Steam") ?: "Игрок PS5 / Steam") }
     var fpsLimit by remember { mutableStateOf(prefs.getInt("fps_limit", 30)) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xD9050A14))
-            .clickable {
-                audio.play("deck_ui_out_of_game_detail.wav")
-                onClose()
-            },
-        contentAlignment = Alignment.Center
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .widthIn(max = 600.dp)
-                .fillMaxWidth(0.85f)
-                .clip(RoundedCornerShape(20.dp))
-                .background(Color(0xF20F192B))
-                .border(1.dp, Color(0x4D6699FF), RoundedCornerShape(20.dp))
-                .clickable(enabled = false) {}
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.78f)),
+            contentAlignment = Alignment.Center
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.76f)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xF5141B29), Color(0xF50B0F17))
+                        )
+                    )
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(22.dp))
+                    .padding(22.dp)
             ) {
-                Text(
-                    text = "Призы и параметры DeckCore Engine",
-                    color = Color.White,
-                    fontFamily = SstFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp
-                )
-                Button(
-                    onClick = {
-                        audio.play("deck_ui_out_of_game_detail.wav")
-                        onClose()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = Color.Black
-                    ),
-                    shape = RoundedCornerShape(20.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Готово",
-                        fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                }
-            }
-
-            if (selectedGame != null) {
-                Text(
-                    text = "Призы (${selectedGame.title}): ${selectedGame.trophiesUnlocked} / ${selectedGame.trophiesTotal} — открываются автоматически во время прохождения",
-                    color = Color(0xFF90CDF4),
-                    fontFamily = SstFontFamily,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 13.sp
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0x99162238))
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Профиль графика и термоконтроля",
+                        text = if (selectedGame != null) "Призы и профиль: ${selectedGame.title}" else "Настройки системы DeckCore",
                         color = Color.White,
                         fontFamily = SstFontFamily,
                         fontWeight = FontWeight.Medium,
-                        fontSize = 14.sp
+                        fontSize = 19.sp
                     )
-                    Text(
-                        text = "PS5 Quality Lite • Лимит $fpsLimit FPS • Цель <= 39°C",
-                        color = Color(0xFF9EB2D1),
-                        fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 12.sp
-                    )
-                }
-                OutlinedButton(
-                    onClick = {
-                        audio.play("deck_ui_navigation.wav")
-                        fpsLimit = if (fpsLimit == 30) 40 else 30
-                        prefs.edit().putInt("fps_limit", fpsLimit).apply()
-                    },
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Text(
-                        text = "$fpsLimit FPS",
-                        color = Color.White,
-                        fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                }
-            }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0x99162238))
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Аккаунт Steam (OpenID)",
-                        color = Color.White,
-                        fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 14.sp
-                    )
-                    Text(
-                        text = "Статус: $steamNick",
-                        color = Color(0xFF68D391),
-                        fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 12.sp
-                    )
+                    Button(
+                        onClick = onClose,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White,
+                            contentColor = Color.Black
+                        ),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Text(
+                            text = "Готово",
+                            fontFamily = SstFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
-                Button(
-                    onClick = {
-                        audio.play("deck_ui_toast.wav")
-                        val openIdUrl = "https://steamcommunity.com/openid/login?openid.ns=http://specs.openid.net/auth/2.0&openid.mode=checkid_setup&openid.return_to=https://deckcore.local/auth&openid.realm=https://deckcore.local&openid.identity=http://specs.openid.net/auth/2.0/identifier_select&openid.claimed_id=http://specs.openid.net/auth/2.0/identifier_select"
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(openIdUrl)))
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF2B6CB0)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "PS",
+                                color = Color.White,
+                                fontFamily = SstFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.sp
+                            )
                         }
-                        steamNick = "Steam_Player_Connected"
-                        prefs.edit().putString("steam_nick", steamNick).apply()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF2B6CB0),
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(16.dp)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = steamNick,
+                                color = Color.White,
+                                fontFamily = SstFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                text = "Профиль графики: PS5 Quality Lite • Лимит $fpsLimit FPS (<=39°C)",
+                                color = Color(0xFF9FB0CE),
+                                fontFamily = SstFontFamily,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            audio.play("deck_ui_toast.wav")
+                            val authIntent = Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://steamcommunity.com/openid/login?openid.ns=http://specs.openid.net/auth/2.0&openid.mode=checkid_setup&openid.return_to=https://deckcore.local/auth&openid.realm=https://deckcore.local&openid.identity=http://specs.openid.net/auth/2.0/identifier_select&openid.claimed_id=http://specs.openid.net/auth/2.0/identifier_select")
+                            )
+                            runCatching { context.startActivity(authIntent) }
+                            steamNick = "Steam Connected"
+                            prefs.edit().putString("steam_nick", steamNick).apply()
+                        },
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Text(
+                            text = "Войти через Steam",
+                            color = Color.White,
+                            fontFamily = SstFontFamily,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Войти через Steam",
+                        text = "Целевой FPS:",
+                        color = Color.White,
                         fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
+                        fontSize = 14.sp
                     )
+                    listOf(30, 40, 60).forEach { target: Int ->
+                        FilterChip(
+                            selected = fpsLimit == target,
+                            onClick = {
+                                audio.play("deck_ui_navigation.wav")
+                                fpsLimit = target
+                                prefs.edit().putInt("fps_limit", target).apply()
+                            },
+                            label = {
+                                Text(
+                                    text = "$target FPS",
+                                    fontFamily = SstFontFamily,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        )
+                    }
                 }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text(
+                    text = if (selectedGame != null)
+                        "Прогресс призов: ${selectedGame.trophiesUnlocked} из ${selectedGame.trophiesTotal} • Достижения разблокируются автоматически во время прохождения."
+                    else
+                        "Режим Zero-RAM активен: перед стартом игры оболочка PS5 полностью выгружается из памяти для стабильной работы на 8 ГБ ОЗУ.",
+                    color = Color(0xFFB5C4DF),
+                    fontFamily = SstFontFamily,
+                    fontSize = 12.sp
+                )
             }
         }
     }
