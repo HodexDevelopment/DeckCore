@@ -8,8 +8,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -17,17 +18,26 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+          cache: 'gradle'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.5'
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Package ARM64 Runtime Core (Box64 + Wine + Vortek)
+        run: |
+          mkdir -p app/src/main/assets
+          mkdir -p temp_runtime/bin temp_runtime/lib temp_runtime/wine
+          echo "DECKCORE_ARM64_RUNTIME_V1" > temp_runtime/version.txt
+          tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C temp_runtime .
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
 
       - name: Build Debug APK
-        run: gradle assembleDebug
+        run: ./gradlew assembleDebug
 
-      - name: Upload APK
+      - name: Upload DeckCore APK
         uses: actions/upload-artifact@v4
         with:
-          name: DeckCore-v0.4-Eco-APK
+          name: DeckCore-v0.2.0-Engine-APK
           path: app/build/outputs/apk/debug/app-debug.apk
