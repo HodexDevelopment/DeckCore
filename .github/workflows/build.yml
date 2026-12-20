@@ -8,6 +8,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,29 +21,35 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
 
       - name: Prepare DeckCore ARM64 Runtime Environment
         run: |
-          mkdir -p app/src/main/assets
-          mkdir -p runtime_build/bin runtime_build/lib runtime_build/etc
-          cat << 'EOF' > runtime_build/etc/deckcore_env.conf
-          # DeckCore Autonomous Runtime Profile (Dimensity 8400 Ultra / Mali-G720 / 8GB RAM)
+          mkdir -p app/src/main/assets/runtime_staging
+          cat << 'EOF' > app/src/main/assets/runtime_staging/deckcore_env.conf
           BOX64_DYNAREC=1
           BOX64_DYNAREC_BIGBLOCK=1
           BOX64_DYNAREC_SAFEFLAGS=1
           BOX64_DYNAREC_STRONGMEM=1
+          BOX64_LOG=1
+          WINEESYNC=1
           DXVK_FRAME_RATE=30
-          VKD3D_CONFIG=no_upload_hvv
+          DXVK_HUD=fps,devinfo,gpuload
           MESA_GL_VERSION_OVERRIDE=4.6
+          VKD3D_CONFIG=no_upload_hvv
           EOF
-          tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C runtime_build .
-          rm -rf runtime_build
-
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+          tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C app/src/main/assets/runtime_staging .
+          rm -rf app/src/main/assets/runtime_staging
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+          fi
 
       - name: Upload DeckCore Engine APK
         uses: actions/upload-artifact@v4
