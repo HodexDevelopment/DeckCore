@@ -577,7 +577,7 @@ fun DeckCorePS5Shell() {
                     }
                     TextButton(onClick = {
                         showControlCenter = false
-                        audio.showModal()
+                        audio.play("deck_ui_show_modal.wav")
                         showProfileDialog = true
                     }) {
                         Text("Профиль и Steam", fontFamily = SstFontFamily, color = Color.White)
@@ -608,7 +608,7 @@ fun DeckCorePS5Shell() {
         if (showProfileDialog) {
             AlertDialog(
                 onDismissRequest = {
-                    audio.hideModal()
+                    audio.play("deck_ui_hide_modal.wav")
                     showProfileDialog = false
                 },
                 title = { Text("Профиль DeckCore & Steam", fontFamily = SstFontFamily) },
