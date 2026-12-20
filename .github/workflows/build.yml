@@ -1,14 +1,13 @@
-name: Build DeckCore APK
+name: Build DeckCore Engine APK
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -18,26 +17,35 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
-          cache: 'gradle'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
-      - name: Package ARM64 Runtime Core (Box64 + Wine + Vortek)
+      - name: Prepare DeckCore ARM64 Runtime Environment
         run: |
           mkdir -p app/src/main/assets
-          mkdir -p temp_runtime/bin temp_runtime/lib temp_runtime/wine
-          echo "DECKCORE_ARM64_RUNTIME_V1" > temp_runtime/version.txt
-          tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C temp_runtime .
+          mkdir -p runtime_build/bin runtime_build/lib runtime_build/etc
+          cat << 'EOF' > runtime_build/etc/deckcore_env.conf
+          # DeckCore Autonomous Runtime Profile (Dimensity 8400 Ultra / Mali-G720 / 8GB RAM)
+          BOX64_DYNAREC=1
+          BOX64_DYNAREC_BIGBLOCK=1
+          BOX64_DYNAREC_SAFEFLAGS=1
+          BOX64_DYNAREC_STRONGMEM=1
+          DXVK_FRAME_RATE=30
+          VKD3D_CONFIG=no_upload_hvv
+          MESA_GL_VERSION_OVERRIDE=4.6
+          EOF
+          tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C runtime_build .
+          rm -rf runtime_build
 
-      - name: Make gradlew executable
-        run: chmod +x ./gradlew
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug
+        run: ./gradlew assembleDebug --stacktrace
 
-      - name: Upload DeckCore APK
+      - name: Upload DeckCore Engine APK
         uses: actions/upload-artifact@v4
         with:
           name: DeckCore-v0.2.0-Engine-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/debug/*.apk
