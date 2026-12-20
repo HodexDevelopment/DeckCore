@@ -2,7 +2,7 @@ name: Build DeckCore Engine APK
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -19,58 +19,47 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Fetch and Package Real ARM64 Core (Box64 + Wine + Vortek)
+      - name: Install Native Build Tools
         run: |
-          mkdir -p app/src/main/assets
-          mkdir -p /tmp/deckcore_core
-          mkdir -p /tmp/deckcore_extract
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build gcc-aarch64-linux-gnu g++-aarch64-linux-gnu xz-utils
 
-          echo "Downloading open-source ARM64 runtime components (Box64 + Wine + Vortek)..."
-          curl -fL --retry 3 -o /tmp/deckcore_core/winlator_core.apk "https://github.com/brunodev85/winlator/releases/download/v10.0.0/Winlator_10.0.apk" || true
+      - name: Build Official Box64 ARM64 from Source
+        run: |
+          git clone --depth 1 https://github.com/ptitSeb/box64.git /tmp/box64
+          mkdir -p /tmp/box64/build && cd /tmp/box64/build
+          cmake .. -DARM_DYNAREC=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc
+          make -j$(nproc)
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp box64 app/src/main/jniLibs/arm64-v8a/libbox64.so
 
-          if [ -s /tmp/deckcore_core/winlator_core.apk ]; then
-            echo "Extracting native ARM64 libraries (Vortek, Box64, X11, Audio)..."
-            unzip -q /tmp/deckcore_core/winlator_core.apk "lib/arm64-v8a/*" -d /tmp/deckcore_extract || true
-            unzip -q /tmp/deckcore_core/winlator_core.apk "assets/imagefs.txz" -d /tmp/deckcore_extract || true
-          fi
-
-          mkdir -p /tmp/deckcore_rootfs/bin
-          mkdir -p /tmp/deckcore_rootfs/lib
-          mkdir -p /tmp/deckcore_rootfs/etc
-
-          if [ -d /tmp/deckcore_extract/lib/arm64-v8a ]; then
-            cp -f /tmp/deckcore_extract/lib/arm64-v8a/*.so /tmp/deckcore_rootfs/lib/ || true
-          fi
-
-          if [ -f /tmp/deckcore_extract/assets/imagefs.txz ]; then
-            cp -f /tmp/deckcore_extract/assets/imagefs.txz app/src/main/assets/deckcore_imagefs.txz
-          fi
-
-          cat << 'EOF' > /tmp/deckcore_rootfs/etc/deckcore_env.conf
-          ARCH=arm64-v8a
-          TARGET_SOC=Dimensity8400Ultra
-          GPU_DRIVER=vortek_vulkan_mali
-          DXVK_FRAME_RATE=30
+      - name: Package DeckCore PS5 Quality Lite Runtime
+        run: |
+          mkdir -p /tmp/deckcore_rt/bin /tmp/deckcore_rt/etc
+          cp app/src/main/jniLibs/arm64-v8a/libbox64.so /tmp/deckcore_rt/bin/box64
+          cat << 'EOF' > /tmp/deckcore_rt/etc/deckcore_env.conf
           BOX64_DYNAREC_BIGBLOCK=1
           BOX64_DYNAREC_SAFEFLAGS=1
           BOX64_DYNAREC_STRONGMEM=1
+          DXVK_FRAME_RATE=30
           VKD3D_CONFIG=no_upload_hvv
-          MESA_GL_VERSION_OVERRIDE=4.6
+          DECKCORE_GRAPHICS_PROFILE=PS5_QUALITY_LITE
           EOF
+          mkdir -p app/src/main/assets
+          tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C /tmp/deckcore_rt .
 
-          tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C /tmp/deckcore_rootfs .
-          ls -lh app/src/main/assets/
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
 
       - name: Build Debug APK
         run: |
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug --stacktrace
+            ./gradlew assembleDebug --no-daemon --stacktrace
           else
-            gradle assembleDebug --stacktrace
+            gradle assembleDebug --no-daemon --stacktrace
           fi
 
       - name: Upload DeckCore Engine APK
@@ -78,3 +67,4 @@ jobs:
         with:
           name: DeckCore-v0.2.0-Engine-APK
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
