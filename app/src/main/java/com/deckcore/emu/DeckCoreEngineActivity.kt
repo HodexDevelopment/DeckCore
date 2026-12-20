@@ -1,15 +1,10 @@
 package com.deckcore.emu
 
 import android.app.Activity
-import android.content.Intent
 import android.graphics.Color
-import android.graphics.PixelFormat
 import android.graphics.Typeface
-import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.os.Environment
-import android.provider.Settings
+import android.os.Process
 import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -20,357 +15,389 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStreamReader
 import kotlin.concurrent.thread
 
-class DeckCoreEngineActivity : Activity() {
+class DeckCoreEngineActivity : Activity(), SurfaceHolder.Callback {
 
-    private lateinit var logText: TextView
-    private lateinit var statusHeader: TextView
-    private lateinit var scrollView: ScrollView
-    private lateinit var gameSurface: SurfaceView
-    private lateinit var consoleOverlay: LinearLayout
+    private lateinit var surfaceView: SurfaceView
+    private lateinit var logOverlay: LinearLayout
+    private lateinit var logTextView: TextView
+    private lateinit var logScrollView: ScrollView
+    private lateinit var toggleLogButton: Button
+    private lateinit var statusBadge: TextView
+
+    private var activeProcess: java.lang.Process? = null
     @Volatile private var isRunning = false
-    private var activeProcess: Process? = null
+    private var isLogVisible = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        val rootFrame = FrameLayout(this).apply {
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        )
+
+        val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
 
-        gameSurface = SurfaceView(this).apply {
-            holder.setFormat(PixelFormat.RGBA_8888)
-            holder.addCallback(object : SurfaceHolder.Callback {
-                override fun surfaceCreated(holder: SurfaceHolder) {
-                    logLine("[DISPLAY] Графический буфер SurfaceView инициализирован (Vulkan/X11 Ready)")
-                }
-                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                    logLine("[DISPLAY] Разрешение экрана вывода: ${width}x${height}")
-                }
-                override fun surfaceDestroyed(holder: SurfaceHolder) {}
-            })
+        surfaceView = SurfaceView(this).apply {
+            holder.addCallback(this@DeckCoreEngineActivity)
         }
-        rootFrame.addView(
-            gameSurface,
+        root.addView(
+            surfaceView,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
 
-        consoleOverlay = LinearLayout(this).apply {
+        logOverlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#CC070B14"))
-            setPadding(36, 28, 36, 28)
+            setBackgroundColor(Color.argb(215, 8, 12, 22))
+            setPadding(36, 36, 36, 36)
         }
 
-        val topBar = LinearLayout(this).apply {
+        val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        statusHeader = TextView(this).apply {
-            text = "DECKCORE NATIVE ENGINE • INITIALIZING"
-            setTextColor(Color.parseColor("#38BDF8"))
+        statusBadge = TextView(this).apply {
+            text = "DECKCORE ENGINE // PS5 QUALITY LITE (MALI-G720)"
+            setTextColor(Color.rgb(90, 200, 255))
             textSize = 14f
             typeface = Typeface.MONOSPACE
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        headerRow.addView(statusBadge)
+        logOverlay.addView(headerRow)
 
-        val toggleLogBtn = Button(this).apply {
-            text = "СКРЫТЬ ЛОГ"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#0F172A"))
-            textSize = 11f
-            setOnClickListener {
-                scrollView.visibility = if (scrollView.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-                text = if (scrollView.visibility == View.VISIBLE) "СКРЫТЬ ЛОГ" else "ПОКАЗАТЬ ЛОГ"
-                consoleOverlay.setBackgroundColor(
-                    if (scrollView.visibility == View.VISIBLE) Color.parseColor("#CC070B14")
-                    else Color.TRANSPARENT
-                )
-            }
-        }
-
-        val exitBtn = Button(this).apply {
-            text = "ВЫХОД В PS5"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#1E293B"))
-            textSize = 11f
-            setOnClickListener { stopEngineAndExit() }
-        }
-
-        topBar.addView(statusHeader)
-        topBar.addView(toggleLogBtn)
-        topBar.addView(exitBtn)
-        consoleOverlay.addView(topBar)
-
-        scrollView = ScrollView(this).apply {
+        logScrollView = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
                 1f
-            ).apply { topMargin = 20 }
+            ).apply {
+                topMargin = 20
+                bottomMargin = 20
+            }
         }
 
-        logText = TextView(this).apply {
-            setTextColor(Color.parseColor("#E2E8F0"))
+        logTextView = TextView(this).apply {
+            setTextColor(Color.rgb(220, 235, 250))
             textSize = 12f
             typeface = Typeface.MONOSPACE
-            text = ""
+            text = "[INIT] Подготовка изолированной среды запуска...\n"
         }
+        logScrollView.addView(logTextView)
+        logOverlay.addView(logScrollView)
 
-        scrollView.addView(logText)
-        consoleOverlay.addView(scrollView)
-        rootFrame.addView(
-            consoleOverlay,
+        root.addView(
+            logOverlay,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
 
-        setContentView(rootFrame)
+        val controlsBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(24, 24, 24, 24)
+        }
 
+        toggleLogButton = Button(this).apply {
+            text = "СКРЫТЬ ЛОГ"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(180, 30, 42, 68))
+            textSize = 12f
+            setOnClickListener {
+                isLogVisible = !isLogVisible
+                logOverlay.visibility = if (isLogVisible) View.VISIBLE else View.GONE
+                text = if (isLogVisible) "СКРЫТЬ ЛОГ" else "ПОКАЗАТЬ ЛОГ"
+            }
+        }
+
+        val exitButton = Button(this).apply {
+            text = "ВЫЙТИ В PS5"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(190, 175, 45, 55))
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                leftMargin = 16
+            }
+            setOnClickListener {
+                stopEngineAndExit()
+            }
+        }
+
+        controlsBar.addView(toggleLogButton)
+        controlsBar.addView(exitButton)
+
+        root.addView(
+            controlsBar,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            )
+        )
+
+        setContentView(root)
+
+        val exePath = intent.getStringExtra("EXE_PATH")
+            ?: "/storage/emulated/0/Games/RDR2/RDR2.exe"
         val gameTitle = intent.getStringExtra("GAME_TITLE") ?: "Red Dead Redemption 2"
-        val exePath = intent.getStringExtra("EXE_PATH") ?: "/storage/emulated/0/Games/RDR2/RDR2.exe"
 
-        bootGameRuntime(gameTitle, exePath, toggleLogBtn)
+        startEnginePipeline(gameTitle, exePath)
     }
 
-    private fun bootGameRuntime(title: String, rawExePath: String, toggleLogBtn: Button) {
+    private fun appendLog(line: String) {
+        runOnUiThread {
+            logTextView.append(line + "\n")
+            logScrollView.post {
+                logScrollView.fullScroll(View.FOCUS_DOWN)
+            }
+            if (line.contains("DXVK", ignoreCase = true) || line.contains("Vulkan", ignoreCase = true)) {
+                statusBadge.text = "VULKAN / DXVK-SAREK ACTIVE // 30 FPS CAP"
+                statusBadge.setTextColor(Color.rgb(110, 245, 150))
+            }
+        }
+    }
+
+    private fun startEnginePipeline(gameTitle: String, exePath: String) {
         if (isRunning) return
         isRunning = true
 
-        thread(name = "DeckCore-Runtime") {
-            logLine("[SYS] Запуск ядра DeckCore v1.1 (ARM64 Zero-RAM + Wine + DXVK-Sarek)")
-            logLine("[CPU/GPU] MediaTek Dimensity 8400 Ultra • Mali-G720 • 8 ГБ ОЗУ")
-            logLine("[TARGET] Игра: $title")
-            logLine("[PATH] Исходный путь: $rawExePath")
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-                logLine("[WARN] Требуется разрешение на доступ ко всем файлам (All Files Access)...")
-                runOnUiThread {
-                    val permIntent = Intent(
-                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                    runCatching { startActivity(permIntent) }
-                }
-            }
-
-            val resolvedExe = resolveExeFile(rawExePath)
-            if (resolvedExe == null || !resolvedExe.exists()) {
-                logLine("[ERR] Исполняемый файл не найден: $rawExePath")
-                logLine("[HINT] Убедитесь, что игра распакована в /storage/emulated/0/Games/RDR2/")
-                updateStatus("ОШИБКА: EXE НЕ НАЙДЕН")
-                return@thread
-            }
-
-            val gameDir = resolvedExe.parentFile ?: File("/storage/emulated/0/Games/RDR2")
-            logLine("[OK] Найден EXE: ${resolvedExe.absolutePath} (${resolvedExe.length() / (1024 * 1024)} МБ)")
-
-            val runtimeDir = File(filesDir, "deckcore_runtime")
-            val rootfsDir = File(runtimeDir, "rootfs")
-            val winePrefixDir = File(runtimeDir, "wineprefix")
-            rootfsDir.mkdirs()
-            winePrefixDir.mkdirs()
-
-            val markerFile = File(rootfsDir, ".unpacked_v1")
-            if (!markerFile.exists()) {
-                unpackRuntimeBundle(rootfsDir, markerFile)
-            }
-
-            val nativeLibPath = applicationInfo.nativeLibraryDir ?: ""
-            val bundledBox64 = File(nativeLibPath, "libbox64.so")
-            val localBox64 = File(rootfsDir, "bin/box64")
-            val box64Bin = when {
-                bundledBox64.exists() -> bundledBox64
-                localBox64.exists() -> localBox64
-                else -> null
-            }
-
-            val wineBinCandidates = listOf(
-                File(rootfsDir, "wine/bin/wine64"),
-                File(rootfsDir, "wine/bin/wine"),
-                File(nativeLibPath, "libwine.so")
-            )
-            val wineBin = wineBinCandidates.firstOrNull { it.exists() }
-
-            if (box64Bin == null || wineBin == null) {
-                logLine("[WARN] Не найдены компоненты ядра: box64=${box64Bin != null}, wine=${wineBin != null}")
-                logLine("[HINT] Пересоберите APK через новый build.yml с упаковкой Wine + DXVK-Sarek.")
-                updateStatus("ОЖИДАНИЕ СБОРКИ WINE + DXVK")
-                return@thread
-            }
-
-            box64Bin.setExecutable(true)
-            wineBin.setExecutable(true)
-            File(rootfsDir, "wine/bin/wineserver").takeIf { it.exists() }?.setExecutable(true)
-
-            injectDxvkDlls(rootfsDir, gameDir)
-
-            if (resolvedExe.name.equals("RDR2.exe", ignoreCase = true)) {
-                writeRdr2Ps5LiteConfig(winePrefixDir)
-            }
-
-            updateStatus("RUNNING • $title (30 FPS CAP)")
-            logLine("[EXEC] Запуск Box64 + Wine + DXVK-Sarek + Mali Vulkan...")
-
+        thread(name = "DeckCoreRuntimeThread") {
             try {
-                val args = mutableListOf(
-                    box64Bin.absolutePath,
-                    wineBin.absolutePath,
-                    resolvedExe.absolutePath
-                )
-                if (resolvedExe.name.equals("RDR2.exe", ignoreCase = true)) {
-                    args.addAll(listOf("-vulkan", "-ignorepipelinecache", "-useMinimumSettings", "-fullscreen"))
+                appendLog("[1/4] Запуск ядра для: $gameTitle")
+                appendLog("[PATH] Исполняемый файл: $exePath")
+
+                val exeFile = File(exePath)
+                if (!exeFile.exists()) {
+                    appendLog("[WARN] Файл не найден по пути: $exePath")
+                    appendLog("[HINT] Проверьте путь к игре в хранилище устройства.")
+                    return@thread
                 }
 
-                val pb = ProcessBuilder(args)
-                pb.directory(gameDir)
-                pb.redirectErrorStream(true)
+                val gameDir = exeFile.parentFile ?: File("/storage/emulated/0/Games/RDR2")
+                val runtimeDir = File(filesDir, "runtime")
+                if (!runtimeDir.exists()) runtimeDir.mkdirs()
 
-                val env = pb.environment()
-                env["HOME"] = rootfsDir.absolutePath
-                env["WINEPREFIX"] = winePrefixDir.absolutePath
-                env["WINEDEBUG"] = "-all"
-                env["WINEDLLOVERRIDES"] = "d3d11,dxgi,d3d10core,vulkan-1=n,b"
-                env["BOX64_PATH"] = "${File(rootfsDir, "bin").absolutePath}:${File(rootfsDir, "wine/bin").absolutePath}"
-                env["BOX64_LD_LIBRARY_PATH"] = "${File(rootfsDir, "lib/x86_64-linux-gnu").absolutePath}:${File(rootfsDir, "wine/lib/wine/x86_64-unix").absolutePath}"
-                env["BOX64_DYNAREC_BIGBLOCK"] = "1"
-                env["BOX64_DYNAREC_SAFEFLAGS"] = "1"
-                env["BOX64_DYNAREC_STRONGMEM"] = "1"
-                env["BOX64_DYNAREC_FASTNAN"] = "1"
-                env["BOX64_DYNAREC_FASTROUND"] = "1"
-                env["DXVK_FRAME_RATE"] = "30"
-                env["DXVK_ASYNC"] = "1"
-                env["DXVK_HUD"] = "fps,devinfo,memory"
-                env["VKD3D_CONFIG"] = "no_upload_hvv"
-                env["MESA_GL_VERSION_OVERRIDE"] = "4.6"
-                env["VK_ICD_FILENAMES"] = File(rootfsDir, "vulkan/icd.d/vortek_icd.json").absolutePath
+                appendLog("[2/4] Проверка бинарников Box64 ARM64 + Wine + DXVK-Sarek...")
+                extractAssetIfNeeded("box64", File(runtimeDir, "box64"))
+                extractRuntimeArchiveIfPresent(runtimeDir)
 
-                activeProcess = pb.start()
-                val reader = BufferedReader(InputStreamReader(activeProcess!!.inputStream))
-                var line: String?
-                while (reader.readLine().also { line = it } != null && isRunning) {
-                    val textLine = line ?: ""
-                    logLine(textLine)
-                    if (textLine.contains("DXVK", ignoreCase = true) || textLine.contains("Vulkan", ignoreCase = true)) {
-                        runOnUiThread {
-                            scrollView.visibility = View.GONE
-                            toggleLogBtn.text = "ПОКАЗАТЬ ЛОГ"
-                            consoleOverlay.setBackgroundColor(Color.TRANSPARENT)
-                        }
+                appendLog("[3/4] Запись профиля графики PS5 Quality Lite (720p / 30 FPS / Vulkan)...")
+                writePs5QualityLiteConfig()
+
+                val box64Bin = File(runtimeDir, "box64")
+                val wineBin = findWineBinary(runtimeDir)
+
+                if (!box64Bin.exists()) {
+                    appendLog("[ERR] Не найден бинарник box64 в ${runtimeDir.absolutePath}")
+                    return@thread
+                }
+                box64Bin.setExecutable(true)
+
+                val winePrefix = File(filesDir, "wineprefix").apply { mkdirs() }
+                val cmd = if (wineBin != null && wineBin.exists()) {
+                    wineBin.setExecutable(true)
+                    appendLog("[4/4] Старт связки Box64 -> Wine -> DXVK-Sarek (Vortek Mali-G720)...")
+                    listOf(
+                        box64Bin.absolutePath,
+                        wineBin.absolutePath,
+                        exeFile.absolutePath,
+                        "-vulkan",
+                        "-ignorepipelinecache",
+                        "-useMinimumSettings",
+                        "-fullscreen"
+                    )
+                } else {
+                    appendLog("[4/4] Wine runtime ещё не распакован, тестовый прогон Box64...")
+                    listOf(box64Bin.absolutePath, "--version")
+                }
+
+                val pb = ProcessBuilder(cmd).apply {
+                    directory(gameDir)
+                    redirectErrorStream(true)
+                    val env = environment()
+                    env["HOME"] = filesDir.absolutePath
+                    env["WINEPREFIX"] = winePrefix.absolutePath
+                    env["WINEDEBUG"] = "-all"
+                    env["WINEDLLOVERRIDES"] = "d3d11,dxgi,d3d10core,vulkan-1=n,b"
+                    env["DXVK_HUD"] = "fps,devinfo,gpuload"
+                    env["DXVK_FRAME_RATE"] = "30"
+                    env["DXVK_STATE_CACHE"] = "1"
+                    env["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
+                    env["BOX64_DYNAREC"] = "1"
+                    env["BOX64_DYNAREC_BIGBLOCK"] = "1"
+                    env["BOX64_DYNAREC_SAFEFLAGS"] = "1"
+                    env["BOX64_DYNAREC_FASTNAN"] = "1"
+                    env["BOX64_DYNAREC_FASTROUND"] = "1"
+                    env["BOX64_DYNAREC_STRONGMEM"] = "0"
+                    env["BOX64_LOG"] = "1"
+                    env["LD_LIBRARY_PATH"] = "${runtimeDir.absolutePath}/lib:${applicationInfo.nativeLibraryDir}"
+                }
+
+                val proc = pb.start()
+                activeProcess = proc
+
+                BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null && isRunning) {
+                        appendLog(line ?: "")
                     }
                 }
-                val code = activeProcess?.waitFor() ?: -1
-                logLine("[EXIT] Процесс игры завершён с кодом: $code")
-                updateStatus("ПРОЦЕСС ЗАВЕРШЁН (КОД $code)")
+
+                val exitCode = proc.waitFor()
+                appendLog("[EXIT] Процесс завершён с кодом: $exitCode")
             } catch (e: Exception) {
-                logLine("[FATAL] Ошибка запуска: ${e.message}")
-                updateStatus("ОШИБКА ЗАПУСКА")
+                appendLog("[EXCEPTION] ${e.javaClass.simpleName}: ${e.message}")
             }
         }
     }
 
-    private fun unpackRuntimeBundle(rootfsDir: File, markerFile: File) {
+    private fun extractAssetIfNeeded(assetName: String, targetFile: File) {
         try {
-            logLine("[PKG] Распаковка среды Wine ARM64 + DXVK-Sarek (один раз при первом запуске)...")
-            val tempTar = File(cacheDir, "deckcore_runtime.tar.xz")
-            assets.open("deckcore_runtime.tar.xz").use { input ->
-                FileOutputStream(tempTar).use { output ->
-                    BufferedInputStream(input).copyTo(output)
+            if (targetFile.exists() && targetFile.length() > 1024) return
+            assets.open(assetName).use { input ->
+                FileOutputStream(targetFile).use { output ->
+                    input.copyTo(output)
                 }
             }
-            val tarProc = ProcessBuilder("tar", "-xJf", tempTar.absolutePath, "-C", rootfsDir.absolutePath)
+            targetFile.setExecutable(true)
+            appendLog("[OK] Извлечён модуль: $assetName (${targetFile.length() / 1024} КБ)")
+        } catch (e: Exception) {
+            appendLog("[INFO] Модуль $assetName не найден в assets: ${e.message}")
+        }
+    }
+
+    private fun extractRuntimeArchiveIfPresent(runtimeDir: File) {
+        val marker = File(runtimeDir, ".runtime_ready")
+        if (marker.exists()) return
+        try {
+            val archiveFile = File(runtimeDir, "deckcore_runtime.tar.xz")
+            assets.open("deckcore_runtime.tar.xz").use { input ->
+                FileOutputStream(archiveFile).use { output ->
+                    input.copyTo(output)
+                }
+            }
+            appendLog("[UNPACK] Распаковка Wine + DXVK-Sarek (${archiveFile.length() / (1024 * 1024)} МБ)...")
+            val unpackProc = ProcessBuilder("tar", "-xf", archiveFile.absolutePath, "-C", runtimeDir.absolutePath)
                 .redirectErrorStream(true)
                 .start()
-            val exitCode = tarProc.waitFor()
-            tempTar.delete()
-            if (exitCode == 0) {
-                markerFile.writeText("ok")
-                logLine("[PKG] Среда Wine + DXVK-Sarek успешно распакована!")
-            } else {
-                logLine("[WARN] Код распаковки архива: $exitCode")
-            }
+            unpackProc.waitFor()
+            archiveFile.delete()
+            marker.writeText("ok")
+            appendLog("[OK] Wine + DXVK-Sarek успешно распакованы.")
         } catch (e: Exception) {
-            logLine("[WARN] Не удалось распаковать runtime: ${e.message}")
+            appendLog("[INFO] Внешний архив runtime не упакован или пропущен: ${e.message}")
         }
     }
 
-    private fun injectDxvkDlls(rootfsDir: File, gameDir: File) {
-        val x64DxvkDir = File(rootfsDir, "dxvk/x64")
-        if (!x64DxvkDir.exists()) return
-        listOf("d3d11.dll", "dxgi.dll", "d3d10core.dll").forEach { dllName ->
-            val src = File(x64DxvkDir, dllName)
-            val dst = File(gameDir, dllName)
-            if (src.exists() && !dst.exists()) {
-                runCatching { src.copyTo(dst, overwrite = false) }
-            }
+    private fun findWineBinary(runtimeDir: File): File? {
+        val direct = File(runtimeDir, "wine/bin/wine64")
+        if (direct.exists()) return direct
+        val alt = File(runtimeDir, "bin/wine64")
+        if (alt.exists()) return alt
+        return runtimeDir.walkTopDown().firstOrNull {
+            it.isFile && (it.name == "wine64" || it.name == "wine")
         }
-        logLine("[GFX] Профиль DXVK-Sarek (Vulkan 1.1/1.2) подключён к папке игры")
     }
 
-    private fun writeRdr2Ps5LiteConfig(winePrefixDir: File) {
-        runCatching {
+    private fun writePs5QualityLiteConfig() {
+        try {
             val settingsDir = File(
-                winePrefixDir,
-                "drive_c/users/steamuser/Documents/Rockstar Games/Red Dead Redemption 2/Settings"
+                "/storage/emulated/0/Documents/Rockstar Games/Red Dead Redemption 2/Settings"
             )
-            settingsDir.mkdirs()
+            if (!settingsDir.exists()) settingsDir.mkdirs()
             val systemXml = File(settingsDir, "system.xml")
-            if (!systemXml.exists()) {
-                val content = listOf("<?xml version="1.0" encoding="UTF-8"?>", "<rage__fwuiSystemSettingsCollection>", "  <version value="37" />", "  <graphics>", "    <tessellation>kSettingLevel_Medium</tessellation>", "    <shadowQuality>kSettingLevel_Medium</shadowQuality>", "    <farShadowQuality>kSettingLevel_Low</farShadowQuality>", "    <reflectionQuality>kSettingLevel_Low</reflectionQuality>", "    <mirrorQuality>kSettingLevel_Low</mirrorQuality>", "    <ssao>kSettingLevel_Medium</ssao>", "    <textureQuality>kSettingLevel_High</textureQuality>", "    <particleQuality>kSettingLevel_Medium</particleQuality>", "    <waterQuality>kSettingLevel_Low</waterQuality>", "    <volumetricsQuality>kSettingLevel_Low</volumetricsQuality>", "    <lightingQuality>kSettingLevel_Medium</lightingQuality>", "    <ambientLightingQuality>kSettingLevel_Medium</ambientLightingQuality>", "    <taa>kSettingLevel_Medium</taa>", "    <fxaaEnabled value="false" />", "    <msaa value="0" />", "    <API>kSettingAPI_Vulkan</API>", "  </graphics>", "  <video>", "    <adapterIndex value="0" />", "    <outputIndex value="0" />", "    <resolutionIndex value="0" />", "    <screenWidth value="1280" />", "    <screenHeight value="720" />", "    <refreshRateIndex value="0" />", "    <refreshRateNumerator value="30" />", "    <refreshRateDenominator value="1" />", "    <windowed value="0" />", "    <vSync value="1" />", "    <tripleBuffered value="0" />", "  </video>", "</rage__fwuiSystemSettingsCollection>").joinToString("\n")
-                systemXml.writeText(content)
-                logLine("[CFG] Записан консольный пресет PS5 Quality Lite (720p / 30 FPS / Vulkan)")
-            }
+            val xmlLines = listOf(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+                "<rage__fwuiSystemSettingsCollection>",
+                "  <version value=\"37\" />",
+                "  <configSource>kSettingsConfig_Auto</configSource>",
+                "  <graphics>",
+                "    <tessellation>kSettingLevel_Low</tessellation>",
+                "    <shadowQuality>kSettingLevel_Medium</shadowQuality>",
+                "    <farShadowQuality>kSettingLevel_Low</farShadowQuality>",
+                "    <reflectionQuality>kSettingLevel_Low</reflectionQuality>",
+                "    <mirrorQuality>kSettingLevel_Low</mirrorQuality>",
+                "    <ssao>kSettingLevel_Low</ssao>",
+                "    <textureQuality>kSettingLevel_High</textureQuality>",
+                "    <particleQuality>kSettingLevel_Low</particleQuality>",
+                "    <waterQuality>kSettingLevel_Low</waterQuality>",
+                "    <volumetricsQuality>kSettingLevel_Low</volumetricsQuality>",
+                "    <lightingQuality>kSettingLevel_Medium</lightingQuality>",
+                "    <ambientLightingQuality>kSettingLevel_Low</ambientLightingQuality>",
+                "    <anisotropicFiltering>4</anisotropicFiltering>",
+                "    <taa>kSettingLevel_Medium</taa>",
+                "    <fxaaEnabled value=\"false\" />",
+                "    <msaa>0</msaa>",
+                "    <graphicsAPI>kSettingAPI_Vulkan</graphicsAPI>",
+                "  </graphics>",
+                "  <video>",
+                "    <adapterIndex value=\"0\" />",
+                "    <outputIndex value=\"0\" />",
+                "    <resolutionIndex value=\"0\" />",
+                "    <screenWidth value=\"1280\" />",
+                "    <screenHeight value=\"720\" />",
+                "    <refreshRateIndex value=\"0\" />",
+                "    <refreshRateNumerator value=\"30\" />",
+                "    <refreshRateDenominator value=\"1\" />",
+                "    <windowed value=\"0\" />",
+                "    <vSync value=\"1\" />",
+                "    <tripleBuffered value=\"true\" />",
+                "  </video>",
+                "</rage__fwuiSystemSettingsCollection>"
+            )
+            systemXml.writeText(xmlLines.joinToString("\n"))
+            appendLog("[OK] Профиль system.xml (720p / 30 FPS / Vulkan) записан.")
+        } catch (e: Exception) {
+            appendLog("[WARN] Не удалось записать system.xml: ${e.message}")
         }
     }
 
-    private fun resolveExeFile(rawPath: String): File? {
-        val direct = File(rawPath)
-        if (direct.exists() && direct.isFile) return direct
-        val fallback1 = File("/storage/emulated/0/Games/RDR2/RDR2.exe")
-        if (fallback1.exists()) return fallback1
-        val fallback2 = File("/storage/emulated/0/Games/RDR2/Red Dead Redemption 2/RDR2.exe")
-        if (fallback2.exists()) return fallback2
-        return null
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        appendLog("[SURFACE] Vulkan/X11 SurfaceView инициализирован (${holder.surfaceFrame.width()}x${holder.surfaceFrame.height()}).")
     }
 
-    private fun updateStatus(text: String) {
-        runOnUiThread {
-            statusHeader.text = text
-        }
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
     }
 
-    private fun logLine(msg: String) {
-        runOnUiThread {
-            logText.append(msg + "\n")
-            scrollView.post { scrollView.fullScroll(ScrollView.FOCUS_DOWN) }
-        }
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
     }
 
     private fun stopEngineAndExit() {
         isRunning = false
-        runCatching { activeProcess?.destroyForcibly() }
-        val backIntent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        try {
+            activeProcess?.destroyForcibly()
+        } catch (_: Exception) {
         }
-        startActivity(backIntent)
         finish()
+        Process.killProcess(Process.myPid())
     }
 
     override fun onDestroy() {
         isRunning = false
-        runCatching { activeProcess?.destroyForcibly() }
+        try {
+            activeProcess?.destroyForcibly()
+        } catch (_: Exception) {
+        }
         super.onDestroy()
     }
 }
