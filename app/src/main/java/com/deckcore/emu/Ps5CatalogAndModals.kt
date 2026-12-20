@@ -26,8 +26,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
-import com.deckcore.emu.GameIntegrityValidator.FileCheckResult
-import com.deckcore.emu.GameIntegrityValidator.IntegrityReport
 
 data class CatalogItem(
     val id: String,
@@ -43,36 +41,36 @@ data class CatalogItem(
 
 val DefaultCatalogGames = listOf(
     CatalogItem(
-        id = "rdr2",
+        id = "rdr2_1174180",
         title = "Red Dead Redemption 2",
         subtitle = "Rockstar Games • PS5 Quality Lite",
         genre = "Action / Open World",
         sizeGb = "72.5 GB",
         targetFps = "30 FPS (≤39°C)",
-        coverUrl = "https://cdn.cloudflare.steamstatic.com/steam/apps/1174180/library_600x900.jpg",
-        heroUrl = "https://cdn.cloudflare.steamstatic.com/steam/apps/1174180/library_hero.jpg",
+        coverUrl = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1174180/library_600x900.jpg",
+        heroUrl = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1174180/library_hero.jpg",
         defaultExePath = "/storage/emulated/0/Games/RDR2/RDR2.exe"
     ),
     CatalogItem(
-        id = "gtav",
+        id = "gtav_271590",
         title = "Grand Theft Auto V",
         subtitle = "Rockstar Games • Build 3889",
         genre = "Action / Crime",
         sizeGb = "68.0 GB",
         targetFps = "30 FPS (Stable)",
-        coverUrl = "https://cdn.cloudflare.steamstatic.com/steam/apps/271590/library_600x900.jpg",
-        heroUrl = "https://cdn.cloudflare.steamstatic.com/steam/apps/271590/library_hero.jpg",
+        coverUrl = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/271590/library_600x900.jpg",
+        heroUrl = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/271590/library_hero.jpg",
         defaultExePath = "/storage/emulated/0/Games/GTAV/GTA5.exe"
     ),
     CatalogItem(
-        id = "cuphead",
+        id = "cuphead_268910",
         title = "Cuphead",
         subtitle = "Studio MDHR • Complete Edition",
         genre = "Run & Gun / Indie",
         sizeGb = "4.2 GB",
         targetFps = "60 FPS (Ultra)",
-        coverUrl = "https://cdn.cloudflare.steamstatic.com/steam/apps/268910/header.jpg",
-        heroUrl = "https://cdn.cloudflare.steamstatic.com/steam/apps/268910/library_hero.jpg",
+        coverUrl = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/268910/header.jpg",
+        heroUrl = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/268910/library_hero.jpg",
         defaultExePath = "/storage/emulated/0/Games/Cuphead/Cuphead.exe"
     )
 )
@@ -81,15 +79,17 @@ val DefaultCatalogGames = listOf(
 fun LiveSteamCatalogTab(
     existingGames: List<GameEntry>,
     onAddCatalogGame: (GameEntry) -> Unit,
-    audio: Ps5AudioEngine
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val audio = remember { Ps5AudioEngine(context) }
+    DisposableEffect(Unit) { onDispose { audio.release() } }
     var addedNotice by remember { mutableStateOf<String?>(null) }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp, vertical = 12.dp)
+            .padding(horizontal = 4.dp, vertical = 6.dp)
     ) {
         Text(
             text = "Каталог DeckCore • Оптимизировано для Mali-G720",
@@ -98,7 +98,7 @@ fun LiveSteamCatalogTab(
             fontWeight = FontWeight.Medium,
             fontSize = 20.sp
         )
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = "Проверенные профили запуска без перегрева и потери качества",
             color = Color(0xFFB0C4DE),
@@ -108,7 +108,7 @@ fun LiveSteamCatalogTab(
         )
 
         addedNotice?.let { notice ->
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -126,10 +126,10 @@ fun LiveSteamCatalogTab(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             items(
@@ -192,7 +192,7 @@ fun LiveSteamCatalogTab(
                                     exePath = item.defaultExePath,
                                     storyPercent = 0,
                                     currentChapter = "Пролог",
-                                    playTimeHours = 0.0f,
+                                    playTimeHours = "0 ч",
                                     trophiesUnlocked = 0,
                                     trophiesTotal = 52,
                                     trophies = emptyList()
@@ -223,7 +223,11 @@ fun LiveSteamCatalogTab(
 }
 
 @Composable
-fun CommunityForumTab(audio: Ps5AudioEngine) {
+fun CommunityForumTab(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val audio = remember { Ps5AudioEngine(context) }
+    DisposableEffect(Unit) { onDispose { audio.release() } }
+
     val posts = remember {
         listOf(
             Triple(
@@ -245,9 +249,9 @@ fun CommunityForumTab(audio: Ps5AudioEngine) {
     }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp, vertical = 12.dp)
+            .padding(horizontal = 4.dp, vertical = 6.dp)
     ) {
         Text(
             text = "Сообщество DeckCore • Отчёты игроков",
@@ -256,10 +260,10 @@ fun CommunityForumTab(audio: Ps5AudioEngine) {
             fontWeight = FontWeight.Medium,
             fontSize = 20.sp
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             items(posts) { post ->
@@ -302,16 +306,15 @@ fun CommunityForumTab(audio: Ps5AudioEngine) {
 @Composable
 fun IntegrityCheckModal(
     gameTitle: String,
-    report: IntegrityReport?,
-    onClose: () -> Unit,
-    audio: Ps5AudioEngine
+    report: ValidationReport?,
+    onClose: () -> Unit
 ) {
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        val itemsList: List<FileCheckResult> = report?.items ?: emptyList()
-        val allPassed = itemsList.isNotEmpty() && itemsList.all { it.ok }
+        val itemsList: List<ValidationItem> = report?.items ?: emptyList()
+        val allPassed = report?.isAllValid == true
 
         Box(
             modifier = Modifier
@@ -332,7 +335,7 @@ fun IntegrityCheckModal(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Проверка целостности: $gameTitle",
                             color = Color.White,
@@ -341,11 +344,7 @@ fun IntegrityCheckModal(
                             fontSize = 18.sp
                         )
                         Text(
-                            text = if (allPassed) {
-                                "Все ключевые архивы и исполняемые файлы прошли проверку"
-                            } else {
-                                "Результаты сканирования директории игры"
-                            },
+                            text = report?.summary ?: "Результаты сканирования директории игры",
                             color = if (allPassed) Color(0xFF69F0AE) else Color(0xFF94A3B8),
                             fontFamily = SstFontFamily,
                             fontSize = 13.sp
@@ -353,10 +352,7 @@ fun IntegrityCheckModal(
                     }
 
                     Button(
-                        onClick = {
-                            audio.play("deck_ui_modal_hide.wav")
-                            onClose()
-                        },
+                        onClick = onClose,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0x33FFFFFF)),
                         shape = RoundedCornerShape(18.dp)
                     ) {
@@ -390,7 +386,7 @@ fun IntegrityCheckModal(
                     ) {
                         items(
                             items = itemsList
-                        ) { checkItem: FileCheckResult ->
+                        ) { checkItem: ValidationItem ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -403,27 +399,27 @@ fun IntegrityCheckModal(
                                     modifier = Modifier
                                         .size(10.dp)
                                         .clip(CircleShape)
-                                        .background(if (checkItem.ok) Color(0xFF00E676) else Color(0xFFFF5252))
+                                        .background(if (checkItem.isValid) Color(0xFF00E676) else Color(0xFFFF5252))
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = checkItem.name,
+                                        text = checkItem.fileName,
                                         color = Color.White,
                                         fontFamily = SstFontFamily,
                                         fontWeight = FontWeight.Medium,
                                         fontSize = 14.sp
                                     )
                                     Text(
-                                        text = checkItem.message,
+                                        text = "${checkItem.detail} • SHA256: ${checkItem.sha256Preview}",
                                         color = Color(0xFFCBD5E1),
                                         fontFamily = SstFontFamily,
                                         fontSize = 12.sp
                                     )
                                 }
                                 Text(
-                                    text = if (checkItem.ok) "[OK]" else "[CHECK]",
-                                    color = if (checkItem.ok) Color(0xFF69F0AE) else Color(0xFFFF8A80),
+                                    text = if (checkItem.isValid) "[OK]" else "[CHECK]",
+                                    color = if (checkItem.isValid) Color(0xFF69F0AE) else Color(0xFFFF8A80),
                                     fontFamily = SstFontFamily,
                                     fontWeight = FontWeight.Medium,
                                     fontSize = 12.sp
@@ -440,13 +436,15 @@ fun IntegrityCheckModal(
 @Composable
 fun TrophiesAndSettingsModal(
     selectedGame: GameEntry?,
-    onClose: () -> Unit,
-    audio: Ps5AudioEngine
+    initialTab: Int = 0,
+    audio: Ps5AudioEngine,
+    onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("deckcore_prefs", Context.MODE_PRIVATE) }
-    var steamNick by remember { mutableStateOf(prefs.getString("steam_nick", "Гость DeckCore") ?: "Гость DeckCore") }
+    var steamNick by remember { mutableStateOf(DeckCoreStorage.loadSteamUser(context) ?: "Гость DeckCore") }
     var ps5QualityLite by remember { mutableStateOf(prefs.getBoolean("ps5_quality_lite", true)) }
+    var activeSection by remember { mutableIntStateOf(initialTab) }
 
     Dialog(
         onDismissRequest = onClose,
@@ -471,18 +469,32 @@ fun TrophiesAndSettingsModal(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Профиль, Призы и Настройки ядра",
-                        color = Color.White,
-                        fontFamily = SstFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 19.sp
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Text(
+                            text = "Профиль и Призы",
+                            color = if (activeSection == 0) Color.White else Color.White.copy(alpha = 0.55f),
+                            fontFamily = SstFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 18.sp,
+                            modifier = Modifier.clickable {
+                                activeSection = 0
+                                audio.play("deck_ui_navigation.wav")
+                            }
+                        )
+                        Text(
+                            text = "Настройки ядра",
+                            color = if (activeSection == 1) Color.White else Color.White.copy(alpha = 0.55f),
+                            fontFamily = SstFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 18.sp,
+                            modifier = Modifier.clickable {
+                                activeSection = 1
+                                audio.play("deck_ui_navigation.wav")
+                            }
+                        )
+                    }
                     Button(
-                        onClick = {
-                            audio.play("deck_ui_modal_hide.wav")
-                            onClose()
-                        },
+                        onClick = onClose,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0x33FFFFFF)),
                         shape = RoundedCornerShape(18.dp)
                     ) {
@@ -525,10 +537,7 @@ fun TrophiesAndSettingsModal(
                     Button(
                         onClick = {
                             audio.play("deck_ui_toast.wav")
-                            val steamUrl = "https://steamcommunity.com/openid/login?openid.ns=http://specs.openid.net/auth/2.0&openid.mode=checkid_setup&openid.return_to=https://deckcore.local/auth&openid.realm=https://deckcore.local&openid.identity=http://specs.openid.net/auth/2.0/identifier_select&openid.claimed_id=http://specs.openid.net/auth/2.0/identifier_select"
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(steamUrl)))
-                            }
+                            runCatching { SmartGameResolver.launchSteamOpenId(context) }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2838)),
                         shape = RoundedCornerShape(16.dp)

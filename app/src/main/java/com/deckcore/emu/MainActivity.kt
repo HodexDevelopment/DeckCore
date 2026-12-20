@@ -37,12 +37,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -79,7 +77,7 @@ fun DeckCorePs5Shell() {
     var activeTopTab by remember { mutableIntStateOf(0) } // 0 = Игры, 1 = Каталог, 2 = Сообщество
     val games = remember {
         mutableStateListOf<GameEntry>().apply {
-            addAll(Ps5SystemApps.getSystemEntries())
+            addAll(Ps5SystemApps.getSystemTiles())
             addAll(DeckCoreStorage.loadGames(context))
         }
     }
@@ -117,7 +115,7 @@ fun DeckCorePs5Shell() {
                 selectedGameIndex = existingIdx
             } else {
                 games.add(resolved)
-                DeckCoreStorage.saveGames(context, games.filterNot { Ps5SystemApps.isSystemApp(it.id) })
+                DeckCoreStorage.saveGames(context, games.filterNot { Ps5SystemApps.isSystemTile(it) })
                 selectedGameIndex = games.lastIndex
             }
             audio.play("deck_ui_toast.wav")
@@ -125,7 +123,7 @@ fun DeckCorePs5Shell() {
     }
 
     val currentGame = games.getOrNull(selectedGameIndex) ?: games.first()
-    val isSystemTile = Ps5SystemApps.isSystemApp(currentGame.id)
+    val isSystemTile = Ps5SystemApps.isSystemTile(currentGame)
 
     val uiAlpha by animateFloatAsState(
         targetValue = if (isLaunchingCleanArt) 0f else 1f,
@@ -202,7 +200,7 @@ fun DeckCorePs5Shell() {
                                 indication = null
                             ) {
                                 activeTopTab = index
-                                audio.play("deck_ui_tab_change_01.wav")
+                                audio.play("deck_ui_tab_transition_01.wav")
                             }
                         )
                     }
@@ -294,7 +292,7 @@ fun DeckCorePs5Shell() {
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (Ps5SystemApps.isSystemApp(item.id)) {
+                                if (Ps5SystemApps.isSystemTile(item)) {
                                     Ps5SystemApps.SystemTileIcon(game = item)
                                 } else {
                                     AsyncImage(
@@ -315,7 +313,7 @@ fun DeckCorePs5Shell() {
                                     .background(Color.White.copy(alpha = 0.12f))
                                     .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
                                     .clickable {
-                                        audio.play("deck_ui_message_toast.wav")
+                                        audio.play("deck_ui_toast.wav")
                                         exePickerLauncher.launch(arrayOf("*/*"))
                                     },
                                 contentAlignment = Alignment.Center
@@ -334,12 +332,11 @@ fun DeckCorePs5Shell() {
 
                     // Нижний блок выбранной плитки (название, подзаголовок, кнопки Играть и •••)
                     if (isSystemTile) {
-                        Ps5SystemApps.SystemHubContent(
+                        Ps5SystemApps.SystemTileHeroOverlay(
                             game = currentGame,
-                            onOpenSettings = {
-                                modalInitialTab = 1
-                                showTrophiesSettings = true
-                                audio.play("deck_ui_into_game_detail.wav")
+                            onAddGameClick = {
+                                audio.play("deck_ui_toast.wav")
+                                exePickerLauncher.launch(arrayOf("*/*"))
                             }
                         )
                     } else {
@@ -380,7 +377,7 @@ fun DeckCorePs5Shell() {
                                                 audio.stopAmbient()
                                                 val intent = Intent(context, DeckCoreEngineActivity::class.java).apply {
                                                     putExtra("GAME_TITLE", currentGame.title)
-                                                    putExtra("GAME_EXE_PATH", currentGame.exePath)
+                                                    putExtra("EXE_PATH", currentGame.exePath)
                                                 }
                                                 context.startActivity(intent)
                                                 delay(400L)
@@ -414,7 +411,7 @@ fun DeckCorePs5Shell() {
                                             val targetPath = currentGame.exePath.ifBlank {
                                                 "/storage/emulated/0/Games/RDR2/RDR2.exe"
                                             }
-                                            integrityReport = GameIntegrityValidator.validateDirectory(targetPath)
+                                            integrityReport = GameIntegrityValidator.validateGameDirectory(targetPath)
                                             showIntegrityModal = true
                                         },
                                     contentAlignment = Alignment.Center
@@ -439,7 +436,7 @@ fun DeckCorePs5Shell() {
                                 selectedGameIndex = existingIdx
                             } else {
                                 games.add(newEntry)
-                                DeckCoreStorage.saveGames(context, games.filterNot { Ps5SystemApps.isSystemApp(it.id) })
+                                DeckCoreStorage.saveGames(context, games.filterNot { Ps5SystemApps.isSystemTile(it) })
                                 selectedGameIndex = games.lastIndex
                             }
                             activeTopTab = 0
@@ -555,7 +552,7 @@ fun DeckCorePs5Shell() {
                                 val targetPath = currentGame.exePath.ifBlank {
                                     "/storage/emulated/0/Games/RDR2/RDR2.exe"
                                 }
-                                integrityReport = GameIntegrityValidator.validateDirectory(targetPath)
+                                integrityReport = GameIntegrityValidator.validateGameDirectory(targetPath)
                                 showIntegrityModal = true
                                 audio.play("deck_ui_into_game_detail.wav")
                             },
@@ -574,7 +571,7 @@ fun DeckCorePs5Shell() {
                 report = integrityReport,
                 onClose = {
                     showIntegrityModal = false
-                    audio.play("deck_ui_out_of_game_detail.wav")
+                    audio.play("deck_ui_hide_modal.wav")
                 }
             )
         }
@@ -586,7 +583,7 @@ fun DeckCorePs5Shell() {
                 audio = audio,
                 onClose = {
                     showTrophiesSettings = false
-                    audio.play("deck_ui_out_of_game_detail.wav")
+                    audio.play("deck_ui_hide_modal.wav")
                 }
             )
         }
