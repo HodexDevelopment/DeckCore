@@ -4,68 +4,84 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import java.io.File
 
 @Composable
 fun DeckCoreText(
     text: String,
     modifier: Modifier = Modifier,
-    color: Color = Color.White,
-    fontSize: Int = 14,
-    fontWeight: FontWeight = FontWeight.Normal,
+    color: Color = Color.Unspecified,
+    fontSize: TextUnit = TextUnit.Unspecified,
+    fontWeight: FontWeight? = null,
+    fontFamily: FontFamily? = null,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+    style: TextStyle = LocalTextStyle.current,
     isSelected: Boolean = false
 ) {
     Text(
         text = text,
-        color = if (isSelected) Color.White else color,
-        fontSize = fontSize.sp,
-        fontWeight = if (isSelected) FontWeight.Bold else fontWeight,
-        modifier = modifier
+        modifier = modifier,
+        color = color,
+        fontSize = fontSize,
+        fontWeight = fontWeight,
+        fontFamily = fontFamily,
+        maxLines = maxLines,
+        overflow = overflow,
+        style = style
     )
 }
 
 object DeckCoreEngineBridge {
 
-    fun getSteamNickname(context: Context): String {
-        val prefs = context.getSharedPreferences("deckcore_steam_prefs", Context.MODE_PRIVATE)
-        return prefs.getString("steam_nickname", "HodexDevelopment") ?: "HodexDevelopment"
+    private const val PREFS_NAME = "deckcore_steam_prefs"
+    private const val KEY_STEAM_NICK = "steam_nickname"
+
+    fun getSteamNickname(context: Context): String? {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_STEAM_NICK, null)
+    }
+
+    fun saveSteamNickname(context: Context, nickname: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_STEAM_NICK, nickname)
+            .apply()
+    }
+
+    fun openSteamLogin(context: Context) {
+        launchSteamOpenIdAuth(context)
     }
 
     fun launchSteamOpenIdAuth(context: Context) {
-        val openIdUrl = "https://steamcommunity.com/openid/login" +
+        val url = "https://steamcommunity.com/openid/login" +
             "?openid.ns=http://specs.openid.net/auth/2.0" +
             "&openid.mode=checkid_setup" +
             "&openid.return_to=https://deckcore.local/auth" +
             "&openid.realm=https://deckcore.local" +
             "&openid.identity=http://specs.openid.net/auth/2.0/identifier_select" +
             "&openid.claimed_id=http://specs.openid.net/auth/2.0/identifier_select"
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(openIdUrl)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
         }
-        runCatching { context.startActivity(intent) }
     }
 
-    fun openSteamLogin(context: Context) = launchSteamOpenIdAuth(context)
-
-    fun getSafeSteamCoverUrl(appId: String, primaryUrl: String?): String {
-        if (appId == "268910" || appId.contains("cuphead", ignoreCase = true)) {
-            return "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/268910/header.jpg"
-        }
-        if (!primaryUrl.isNullOrBlank() && !primaryUrl.contains("null")) {
-            return primaryUrl
-        }
-        return if (appId.all { it.isDigit() } && appId.isNotEmpty()) {
-            "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/$appId/header.jpg"
-        } else {
-            "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1174180/header.jpg"
+    fun getSafeSteamCoverUrl(appId: String): String {
+        return when (appId) {
+            "268910", "1117850" -> "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/$appId/header.jpg"
+            else -> "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/$appId/library_600x900.jpg"
         }
     }
 
@@ -73,63 +89,69 @@ object DeckCoreEngineBridge {
         var displayName = ""
         runCatching {
             context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (nameIdx >= 0 && cursor.moveToFirst()) {
-                    displayName = cursor.getString(nameIdx) ?: ""
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0 && cursor.moveToFirst()) {
+                    displayName = cursor.getString(nameIndex) ?: ""
                 }
             }
         }
         val rawPath = uri.path ?: ""
         val cleanPath = when {
-            rawPath.contains("/storage/emulated/0/") -> {
-                "/storage/emulated/0/" + rawPath.substringAfter("/storage/emulated/0/")
-            }
-            rawPath.contains("primary:") -> {
+            rawPath.contains("/storage/emulated/0/") ->
+                rawPath.substring(rawPath.indexOf("/storage/emulated/0/"))
+            rawPath.contains("primary:") ->
                 "/storage/emulated/0/" + rawPath.substringAfter("primary:")
-            }
-            displayName.equals("RDR2.exe", ignoreCase = true) -> {
+            displayName.equals("RDR2.exe", ignoreCase = true) ->
                 "/storage/emulated/0/Games/RDR2/RDR2.exe"
-            }
-            else -> rawPath.ifBlank { displayName }
+            else -> rawPath
         }
         val fileName = displayName.ifBlank { File(cleanPath).name }
-        val niceTitle = when {
-            fileName.contains("rdr2", ignoreCase = true) || cleanPath.contains("rdr2", ignoreCase = true) ->
+        val prettyTitle = when {
+            fileName.contains("rdr2", ignoreCase = true) || cleanPath.contains("RDR2", ignoreCase = true) ->
                 "Red Dead Redemption 2"
-            fileName.contains("gta5", ignoreCase = true) || cleanPath.contains("grand theft auto v", ignoreCase = true) ->
+            fileName.contains("gta5", ignoreCase = true) || fileName.contains("playgtav", ignoreCase = true) ->
                 "Grand Theft Auto V"
             fileName.contains("forza", ignoreCase = true) ->
                 "Forza Horizon 6"
             fileName.contains("cyberpunk", ignoreCase = true) ->
                 "Cyberpunk 2077"
-            fileName.contains("witcher3", ignoreCase = true) ->
-                "The Witcher 3: Wild Hunt"
-            fileName.startsWith("msf:", ignoreCase = true) ->
-                "Red Dead Redemption 2"
+            fileName.contains("cuphead", ignoreCase = true) ->
+                "Cuphead"
             else -> fileName.removeSuffix(".exe").removeSuffix(".EXE").ifBlank { "PC Game" }
         }
-        val finalPath = if (niceTitle == "Red Dead Redemption 2" && cleanPath.startsWith("msf:")) {
-            "/storage/emulated/0/Games/RDR2/RDR2.exe"
-        } else {
-            cleanPath
-        }
-        return Pair(niceTitle, finalPath)
+        return Pair(prettyTitle, cleanPath)
     }
 
     fun resolveGameFromExe(context: Context, uri: Uri): GameEntry {
         val (title, path) = resolvePickedExeInfo(context, uri)
+        return buildGameEntry(title, path)
+    }
+
+    fun resolveGameFromExe(context: Context, path: String): GameEntry {
+        val fileName = File(path).name
+        val title = when {
+            fileName.contains("rdr2", ignoreCase = true) || path.contains("RDR2", ignoreCase = true) ->
+                "Red Dead Redemption 2"
+            fileName.contains("gta5", ignoreCase = true) || fileName.contains("playgtav", ignoreCase = true) ->
+                "Grand Theft Auto V"
+            else -> fileName.removeSuffix(".exe").removeSuffix(".EXE").ifBlank { "PC Game" }
+        }
+        return buildGameEntry(title, path)
+    }
+
+    private fun buildGameEntry(title: String, path: String): GameEntry {
         val appId = when {
-            title.contains("Red Dead", ignoreCase = true) -> "1174180"
-            title.contains("Grand Theft Auto", ignoreCase = true) -> "271590"
-            title.contains("Cyberpunk", ignoreCase = true) -> "1091500"
-            title.contains("Witcher 3", ignoreCase = true) -> "292030"
+            title.contains("Red Dead Redemption 2", ignoreCase = true) -> "1174180"
+            title.contains("Grand Theft Auto V", ignoreCase = true) -> "271590"
+            title.contains("Cyberpunk 2077", ignoreCase = true) -> "1091500"
+            title.contains("Cuphead", ignoreCase = true) -> "268910"
             else -> "1174180"
         }
         return GameEntry(
             id = appId,
             title = title,
-            subtitle = "PS5 Quality Lite • Box64 + Vulkan",
-            coverUrl = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/$appId/library_600x900.jpg",
+            subtitle = "Профиль PS5 Quality Lite • 30 FPS",
+            coverUrl = getSafeSteamCoverUrl(appId),
             heroUrl = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/$appId/library_hero.jpg",
             exePath = path,
             storyPercent = 0,
@@ -141,11 +163,7 @@ object DeckCoreEngineBridge {
         )
     }
 
-    fun resolveGameFromExe(context: Context, path: String): GameEntry {
-        return resolveGameFromExe(context, Uri.fromFile(File(path)))
-    }
-
-    fun applyPs5QualityLiteProfile(exePath: String) {
+    fun applyPs5QualityLiteProfile() {
         runCatching {
             val settingsDir = File("/storage/emulated/0/Documents/Rockstar Games/Red Dead Redemption 2/Settings")
             if (!settingsDir.exists()) settingsDir.mkdirs()
@@ -162,46 +180,22 @@ object DeckCoreEngineBridge {
     <mirrorQuality>kSettingLevel_Low</mirrorQuality>
     <ssao>kSettingLevel_Medium</ssao>
     <textureQuality>kSettingLevel_High</textureQuality>
-    <particleQuality>kSettingLevel_Medium</particleQuality>
+    <particleQuality>kSettingLevel_Low</particleQuality>
     <waterQuality>kSettingLevel_Low</waterQuality>
     <volumetricsQuality>kSettingLevel_Low</volumetricsQuality>
     <lightingQuality>kSettingLevel_Medium</lightingQuality>
     <ambientLightingQuality>kSettingLevel_Medium</ambientLightingQuality>
-    <anisotropicFiltering value="4" />
     <taa>kSettingLevel_Medium</taa>
     <fxaaEnabled value="false" />
     <msaa value="0" />
     <graphicsAPI>kSettingAPI_Vulkan</graphicsAPI>
-    <resolutionScale value="0.800000" />
+    <maxFrameRate value="30" />
+    <fsr2Quality>kSettingLevel_Medium</fsr2Quality>
   </graphics>
-  <advancedGraphics>
-    <API>kSettingAPI_Vulkan</API>
-    <locked value="true" />
-    <asyncComputeEnabled value="true" />
-    <transferQueuesEnabled value="true" />
-    <shadowSoftShadows>kSettingLevel_Medium</shadowSoftShadows>
-    <motionBlur value="false" />
-    <motionBlurLimit value="0.000000" />
-    <particleLightingQuality>kSettingLevel_Low</particleLightingQuality>
-    <waterReflectionQuality>kSettingLevel_Low</waterReflectionQuality>
-    <waterRefractionQuality>kSettingLevel_Low</waterRefractionQuality>
-    <waterSimulationQuality value="1" />
-    <scatteringVolumeQuality>kSettingLevel_Low</scatteringVolumeQuality>
-    <volumetricsRaymarchResolutionUnbounded value="false" />
-    <terrainShadowQuality>kSettingLevel_Low</terrainShadowQuality>
-    <damageModelsDisabled value="false" />
-    <decalQuality>kSettingLevel_Medium</decalQuality>
-    <grassQuality>kSettingLevel_Low</grassQuality>
-    <treeQuality>kSettingLevel_Medium</treeQuality>
-    <pedLodBias value="0.000000" />
-    <vehicleLodBias value="0.000000" />
-    <sharpenIntensity value="0.650000" />
-    <treeTessellationEnabled value="false" />
-  </advancedGraphics>
   <video>
     <adapterIndex value="0" />
     <outputIndex value="0" />
-    <resolutionIndex value="4" />
+    <resolutionIndex value="0" />
     <screenWidth value="1280" />
     <screenHeight value="720" />
     <refreshRateIndex value="0" />
@@ -209,7 +203,7 @@ object DeckCoreEngineBridge {
     <refreshRateDenominator value="1" />
     <windowed value="0" />
     <vSync value="1" />
-    <tripleBuffered value="true" />
+    <tripleBuffered value="false" />
     <pauseOnFocusLoss value="false" />
     <constrainMousePointer value="false" />
   </video>
@@ -219,17 +213,13 @@ object DeckCoreEngineBridge {
     }
 
     fun launchGameEngine(context: Context, gameTitle: String, exePath: String) {
-        val resolvedExe = if (exePath.isBlank() || exePath.startsWith("msf:")) {
-            "/storage/emulated/0/Games/RDR2/RDR2.exe"
-        } else {
-            exePath
+        if (exePath.contains("RDR2", ignoreCase = true) || gameTitle.contains("Red Dead", ignoreCase = true)) {
+            applyPs5QualityLiteProfile()
         }
-        applyPs5QualityLiteProfile(resolvedExe)
         val intent = Intent(context, DeckCoreEngineActivity::class.java).apply {
             putExtra("GAME_TITLE", gameTitle)
-            putExtra("EXE_PATH", resolvedExe)
-            putExtra("PROFILE", "PS5_QUALITY_LITE")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra("EXE_PATH", exePath)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
     }
