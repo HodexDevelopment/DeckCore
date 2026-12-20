@@ -15,17 +15,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,11 +37,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.Font
@@ -59,15 +49,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.*
@@ -75,9 +61,9 @@ import java.util.*
 val SstFontFamily = try {
     FontFamily(
         Font(R.font.sst_light, FontWeight.Light),
-        Font(R.font.sst_regular, FontWeight.Normal),
+        Font(R.font.sst_light, FontWeight.Normal),
         Font(R.font.sst_medium, FontWeight.Medium),
-        Font(R.font.sst_bold, FontWeight.Bold)
+        Font(R.font.sst_medium, FontWeight.Bold)
     )
 } catch (_: Exception) {
     FontFamily.SansSerif
@@ -652,7 +638,7 @@ fun DeckCorePS5Shell() {
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (Ps5SystemApps.isSystemTile(item)) {
-                                    Ps5SystemApps.SystemTileIcon(game = item, isSelected = isSelected)
+                                    Ps5SystemApps.SystemTileIcon(game = item)
                                 } else {
                                     AsyncImage(
                                         model = item.coverUrl,
