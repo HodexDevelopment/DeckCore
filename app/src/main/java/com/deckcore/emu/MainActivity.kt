@@ -631,7 +631,7 @@ fun DeckCorePS5Shell() {
                 },
                 dismissButton = {
                     TextButton(onClick = {
-                        audio.hideModal()
+                        audio.play("deck_ui_hide_modal.wav")
                         showProfileDialog = false
                     }) {
                         Text("Закрыть", fontFamily = SstFontFamily)
@@ -645,7 +645,7 @@ fun DeckCorePS5Shell() {
                 selectedGame = currentGame,
                 initialTab = if (showTrophiesDialog) 0 else 1,
                 onClose = {
-                    audio.hideModal()
+                    audio.play("deck_ui_hide_modal.wav")
                     showSettingsDialog = false
                     showTrophiesDialog = false
                 }
@@ -658,7 +658,7 @@ fun DeckCorePS5Shell() {
                 isChecking = isCheckingIntegrity,
                 report = integrityReport,
                 onClose = {
-                    audio.hideModal()
+                    audio.play("deck_ui_hide_modal.wav")
                     showIntegrityDialog = false
                 }
             )
