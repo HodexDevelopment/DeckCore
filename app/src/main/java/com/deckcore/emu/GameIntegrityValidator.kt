@@ -1,213 +1,164 @@
 package com.deckcore.emu
 
 import java.io.File
-import java.io.FileInputStream
+import java.io.RandomAccessFile
 import java.security.MessageDigest
-import java.util.Locale
 
 data class ValidationItem(
     val fileName: String,
-    val expectedMinBytes: Long,
-    val actualBytes: Long,
-    val headerMagic: String,
-    val isValid: Boolean,
-    val statusText: String
-) {
-    val ok: Boolean get() = isValid
-    val relativePath: String get() = fileName
-    val status: String get() = statusText
-}
+    val status: String,
+    val isHealthy: Boolean,
+    val sha256Short: String
+)
 
 data class ValidationReport(
-    val rootPath: String,
-    val totalSizeGb: Double,
-    val exeSha256: String,
-    val allCriticalOk: Boolean,
+    val resolvedRootPath: String,
+    val isHealthy: Boolean,
+    val summary: String,
     val files: List<ValidationItem>
 ) {
     val items: List<ValidationItem> get() = files
-    val resolvedRootPath: String get() = rootPath
-    val isHealthy: Boolean get() = allCriticalOk
 }
 
 object GameIntegrityValidator {
 
-    private data class CriticalRule(
-        val relPath: String,
-        val minBytes: Long,
-        val expectedMagic: String
+    private data class ExpectedRule(
+        val name: String,
+        val minSizeMb: Long,
+        val expectedHeader: String,
+        val required: Boolean = true
     )
 
     private val rdr2Rules = listOf(
-        CriticalRule("RDR2.exe", 40L * 1024 * 1024, "MZ"),
-        CriticalRule("vulkan-1.dll", 200L * 1024, "MZ"),
-        CriticalRule("amd_ags_x64.dll", 50L * 1024, "MZ"),
-        CriticalRule("bink2w64.dll", 100L * 1024, "MZ"),
-        CriticalRule("oo2core_5_win64.dll", 200L * 1024, "MZ"),
-        CriticalRule("shaders_x64.rpf", 50L * 1024 * 1024, "RPF"),
-        CriticalRule("textures_0.rpf", 500L * 1024 * 1024, "RPF"),
-        CriticalRule("textures_1.rpf", 500L * 1024 * 1024, "RPF"),
-        CriticalRule("update_1.rpf", 200L * 1024 * 1024, "RPF"),
-        CriticalRule("update_4.rpf", 200L * 1024 * 1024, "RPF"),
-        CriticalRule("levels_0.rpf", 500L * 1024 * 1024, "RPF")
+        ExpectedRule("RDR2.exe", 70L, "MZ"),
+        ExpectedRule("amd_ags_x64.dll", 0L, "MZ"),
+        ExpectedRule("bink2w64.dll", 0L, "MZ"),
+        ExpectedRule("oo2core_5_win64.dll", 0L, "MZ"),
+        ExpectedRule("shaders_x64.rpf", 200L, "RPF8"),
+        ExpectedRule("textures_0.rpf", 3000L, "RPF8"),
+        ExpectedRule("textures_1.rpf", 3400L, "RPF8"),
+        ExpectedRule("update_1.rpf", 2500L, "RPF8"),
+        ExpectedRule("update_4.rpf", 1800L, "RPF8"),
+        ExpectedRule("levels_0.rpf", 300L, "RPF8"),
+        ExpectedRule("levels_1.rpf", 8000L, "RPF8")
     )
-
-    private fun resolveActualRoot(startDir: File): File {
-        if (!startDir.exists()) return startDir
-        if (File(startDir, "RDR2.exe").exists()) return startDir
-        startDir.listFiles()?.forEach { sub ->
-            if (sub.isDirectory && File(sub, "RDR2.exe").exists()) {
-                return sub
-            }
-        }
-        return startDir
-    }
-
-    private fun readMagic(file: File): String {
-        if (!file.exists() || !file.isFile || file.length() < 4) return "NONE"
-        return try {
-            FileInputStream(file).use { fis ->
-                val buf = ByteArray(4)
-                val read = fis.read(buf)
-                if (read < 2) return "SHORT"
-                if (buf[0] == 0x4D.toByte() && buf[1] == 0x5A.toByte()) return "MZ"
-                val ascii = String(buf, 0, read, Charsets.US_ASCII)
-                if (ascii.startsWith("RPF")) return ascii.trim()
-                ascii.filter { it.isLetterOrDigit() }.ifEmpty { "BIN" }
-            }
-        } catch (_: Exception) {
-            "ERR"
-        }
-    }
-
-    private fun computeSha256(file: File): String {
-        if (!file.exists() || !file.isFile) return "ФАЙЛ НЕ НАЙДЕН"
-        return try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            FileInputStream(file).use { fis ->
-                val buffer = ByteArray(1024 * 1024 * 4)
-                var bytesRead: Int
-                while (fis.read(buffer).also { bytesRead = it } != -1) {
-                    digest.update(buffer, 0, bytesRead)
-                }
-            }
-            digest.digest().joinToString("") { "%02x".format(it) }.uppercase(Locale.US)
-        } catch (e: Exception) {
-            "ОШИБКА: ${e.message}"
-        }
-    }
-
-    private fun calcDirBytes(dir: File): Long {
-        if (!dir.exists()) return 0L
-        var total = 0L
-        dir.walkTopDown().forEach { f ->
-            if (f.isFile) total += f.length()
-        }
-        return total
-    }
 
     fun validateGameDirectory(dir: File): ValidationReport {
         return validateGameDirectory(dir.absolutePath)
     }
 
-    fun validateGameDirectory(rawPath: String): ValidationReport {
-        val baseDir = File(rawPath)
-        val root = resolveActualRoot(baseDir)
+    fun validateGameDirectory(inputPath: String): ValidationReport {
+        val raw = File(inputPath)
+        val rootDir = when {
+            raw.isFile -> raw.parentFile ?: File("/storage/emulated/0/Games/RDR2")
+            raw.exists() -> raw
+            else -> File("/storage/emulated/0/Games/RDR2")
+        }
 
-        if (!root.exists() || !root.isDirectory) {
+        if (!rootDir.exists() || !rootDir.isDirectory) {
             return ValidationReport(
-                rootPath = root.absolutePath,
-                totalSizeGb = 0.0,
-                exeSha256 = "ПАПКА НЕ НАЙДЕНА",
-                allCriticalOk = false,
-                files = listOf(
-                    ValidationItem(
-                        fileName = root.absolutePath,
-                        expectedMinBytes = 1L,
-                        actualBytes = 0L,
-                        headerMagic = "NONE",
-                        isValid = false,
-                        statusText = "Папка игры не найдена"
+                resolvedRootPath = rootDir.absolutePath,
+                isHealthy = false,
+                summary = "Папка игры не найдена: ${rootDir.absolutePath}",
+                files = emptyList()
+            )
+        }
+
+        val results = mutableListOf<ValidationItem>()
+        var allOk = true
+
+        for (rule in rdr2Rules) {
+            val file = File(rootDir, rule.name)
+            if (!file.exists()) {
+                if (rule.required) {
+                    allOk = false
+                    results.add(
+                        ValidationItem(
+                            fileName = rule.name,
+                            status = "ОТСУТСТВУЕТ",
+                            isHealthy = false,
+                            sha256Short = "—"
+                        )
                     )
+                }
+                continue
+            }
+
+            val sizeMb = file.length() / (1024L * 1024L)
+            val header = readMagicHeader(file)
+            val headerOk = when (rule.expectedHeader) {
+                "MZ" -> header.startsWith("MZ")
+                "RPF8" -> header == "8FPR" || header == "RPF8" || header == "7FPR" || header == "RPF7"
+                else -> true
+            }
+
+            val sizeOk = sizeMb >= rule.minSizeMb
+            val ok = headerOk && sizeOk
+            if (!ok) allOk = false
+
+            val statusText = when {
+                !headerOk -> "БИТЫЙ ЗАГОЛОВОК ($header)"
+                !sizeOk -> "ОБРЕЗАН ($sizeMb МБ, нужно >= ${rule.minSizeMb} МБ)"
+                else -> "OK ($sizeMb МБ • ${if (header == "8FPR") "RPF8" else header})"
+            }
+
+            results.add(
+                ValidationItem(
+                    fileName = rule.name,
+                    status = statusText,
+                    isHealthy = ok,
+                    sha256Short = computeQuickFingerprint(file)
                 )
             )
         }
 
-        val exeFile = File(root, "RDR2.exe")
-        val isRdr2 = exeFile.exists() || root.name.contains("rdr", ignoreCase = true)
-        val results = mutableListOf<ValidationItem>()
-
-        if (isRdr2) {
-            for (rule in rdr2Rules) {
-                val f = File(root, rule.relPath)
-                if (!f.exists()) {
-                    results.add(
-                        ValidationItem(
-                            fileName = rule.relPath,
-                            expectedMinBytes = rule.minBytes,
-                            actualBytes = 0L,
-                            headerMagic = "NONE",
-                            isValid = false,
-                            statusText = "ОТСУТСТВУЕТ"
-                        )
-                    )
-                    continue
-                }
-                val size = f.length()
-                val magic = readMagic(f)
-                val sizeOk = size >= rule.minBytes
-                val magicOk = magic.startsWith(rule.expectedMagic)
-                val ok = sizeOk && magicOk
-                val sizeMb = size / (1024 * 1024)
-                val status = when {
-                    !sizeOk -> "ОБРЕЗАН ($sizeMb МБ)"
-                    !magicOk -> "БИТЫЙ ЗАГОЛОВОК ($magic)"
-                    else -> "OK ($sizeMb МБ • $magic)"
-                }
-                results.add(
-                    ValidationItem(
-                        fileName = rule.relPath,
-                        expectedMinBytes = rule.minBytes,
-                        actualBytes = size,
-                        headerMagic = magic,
-                        isValid = ok,
-                        statusText = status
-                    )
-                )
-            }
+        val okCount = results.count { it.isHealthy }
+        val summary = if (allOk) {
+            "Все $okCount/${results.size} ключевых файлов RDR2 прошли проверку целостности!"
         } else {
-            root.listFiles()?.take(15)?.forEach { f ->
-                if (f.isFile) {
-                    val magic = readMagic(f)
-                    val ok = f.length() > 0L
-                    results.add(
-                        ValidationItem(
-                            fileName = f.name,
-                            expectedMinBytes = 1L,
-                            actualBytes = f.length(),
-                            headerMagic = magic,
-                            isValid = ok,
-                            statusText = if (ok) "OK (${f.length() / (1024 * 1024)} МБ)" else "ПУСТОЙ ФАЙЛ"
-                        )
-                    )
-                }
-            }
+            "Проверено: $okCount/${results.size} OK. Обнаружены проблемы в ${results.size - okCount} файлах."
         }
 
-        val targetExe = if (exeFile.exists()) exeFile else root.listFiles()?.firstOrNull { it.extension.equals("exe", true) }
-        val sha = if (targetExe != null) computeSha256(targetExe) else "EXE НЕ НАЙДЕН"
-        val totalGb = calcDirBytes(root) / (1024.0 * 1024.0 * 1024.0)
-        val allOk = results.isNotEmpty() && results.all { it.isValid }
-
         return ValidationReport(
-            rootPath = root.absolutePath,
-            totalSizeGb = totalGb,
-            exeSha256 = sha,
-            allCriticalOk = allOk,
+            resolvedRootPath = rootDir.absolutePath,
+            isHealthy = allOk,
+            summary = summary,
             files = results
         )
     }
 
-    fun verifyDirectory(rawPath: String): ValidationReport = validateGameDirectory(rawPath)
-    fun verifyDirectory(dir: File): ValidationReport = validateGameDirectory(dir)
+    private fun readMagicHeader(file: File): String {
+        return try {
+            RandomAccessFile(file, "r").use { raf ->
+                val buf = ByteArray(4)
+                val read = raf.read(buf)
+                if (read <= 0) return "EMPTY"
+                buf.copyOf(read).map { b ->
+                    val c = b.toInt() and 0xFF
+                    if (c in 32..126) c.toChar() else '?'
+                }.joinToString("")
+            }
+        } catch (e: Exception) {
+            "ERR"
+        }
+    }
+
+    private fun computeQuickFingerprint(file: File): String {
+        return try {
+            val md = MessageDigest.getInstance("SHA-256")
+            RandomAccessFile(file, "r").use { raf ->
+                val chunk = ByteArray(65536)
+                val headRead = raf.read(chunk)
+                if (headRead > 0) md.update(chunk, 0, headRead)
+                if (file.length() > 131072L) {
+                    raf.seek(file.length() - 65536L)
+                    val tailRead = raf.read(chunk)
+                    if (tailRead > 0) md.update(chunk, 0, tailRead)
+                }
+            }
+            md.digest().take(4).joinToString("") { "%02x".format(it) }
+        } catch (e: Exception) {
+            "00000000"
+        }
+    }
 }
