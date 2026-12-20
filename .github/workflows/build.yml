@@ -10,85 +10,95 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
           distribution: 'temurin'
-
-      - name: Cache Official Box64 ARM64 Build
-        id: cache-box64
-        uses: actions/cache@v4
-        with:
-          path: app/src/main/jniLibs/arm64-v8a/libbox64.so
-          key: box64-arm64-v1-${{ hashFiles('.github/workflows/build.yml') }}
-
-      - name: Build Official Box64 ARM64 from Source
-        if: steps.cache-box64.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
-          git clone --depth 1 https://github.com/ptitSeb/box64.git /tmp/box64_src
-          mkdir -p /tmp/box64_src/build && cd /tmp/box64_src/build
-          cmake .. -GNinja \
-            -DARM_DYNAREC=ON \
-            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
-            -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
-            -DCMAKE_BUILD_TYPE=Release
-          ninja
-          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
-          BOX_BIN=$(find /tmp/box64_src -type f -name "box64" | head -n 1)
-          cp "$BOX_BIN" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libbox64.so"
-          chmod 755 "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libbox64.so"
-
-      - name: Package DeckCore PS5 Quality Lite Runtime Profile
-        run: |
-          mkdir -p app/src/main/assets /tmp/deckcore_rt
-          cat << 'EOF' > /tmp/deckcore_rt/deckcore_env.conf
-          DECKCORE_PROFILE=PS5_QUALITY_LITE
-          BOX64_DYNAREC_BIGBLOCK=1
-          BOX64_DYNAREC_STRONGMEM=1
-          BOX64_DYNAREC_FASTNAN=1
-          BOX64_DYNAREC_FASTROUND=1
-          DXVK_FRAME_RATE=30
-          DXVK_ASYNC=1
-          RDR2_LAUNCH_FLAGS="-vulkan -ignorepipelinecache -useMinimumSettings -fullscreen"
-          EOF
-          cp app/src/main/jniLibs/arm64-v8a/libbox64.so /tmp/deckcore_rt/box64
-          tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C /tmp/deckcore_rt .
+          java-version: '17'
 
       - name: Setup Gradle 8.5
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.5'
 
-      - name: Build Debug APK (with Smart Error Summary)
+      - name: Cache Official Box64 ARM64 Build
+        id: cache-box64
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/src/main/jniLibs/arm64-v8a/libbox64.so
+            app/src/main/assets/deckcore_runtime.tar.xz
+          key: box64-arm64-dimensity8400-v2
+
+      - name: Build Official Box64 ARM64 from Source
+        if: steps.cache-box64.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake gcc-aarch64-linux-gnu g++-aarch64-linux-gnu xz-utils git
+          git clone --depth 1 https://github.com/ptitSeb/box64.git /tmp/box64_src
+          mkdir -p /tmp/box64_src/build
+          cd /tmp/box64_src/build
+          cmake .. \
+            -DARM_DYNAREC=ON \
+            -DCMAKE_SYSTEM_NAME=Linux \
+            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
+            -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++-11 \
+            -DCMAKE_BUILD_TYPE=Release || \
+          cmake .. \
+            -DARM_DYNAREC=ON \
+            -DCMAKE_SYSTEM_NAME=Linux \
+            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
+            -DCMAKE_BUILD_TYPE=Release
+          make -j$(nproc)
+          BOX64_BIN=$(find /tmp/box64_src -type f -name "box64" | head -n 1)
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
+          cp "$BOX64_BIN" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libbox64.so"
+          chmod +x "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libbox64.so"
+
+      - name: Package DeckCore PS5 Quality Lite Profile
+        run: |
+          mkdir -p /tmp/deckcore_pkg/bin /tmp/deckcore_pkg/conf
+          if [ -f "app/src/main/jniLibs/arm64-v8a/libbox64.so" ]; then
+            cp app/src/main/jniLibs/arm64-v8a/libbox64.so /tmp/deckcore_pkg/bin/box64
+          fi
+          cat << 'EOF' > /tmp/deckcore_pkg/conf/deckcore_env.conf
+          PROFILE=PS5_QUALITY_LITE
+          DXVK_FRAME_RATE=30
+          DXVK_ASYNC=1
+          BOX64_DYNAREC_BIGBLOCK=1
+          BOX64_DYNAREC_STRONGMEM=0
+          BOX64_DYNAREC_FASTNAN=1
+          BOX64_DYNAREC_FASTROUND=1
+          MESA_GL_VERSION_OVERRIDE=4.6
+          EOF
+          mkdir -p app/src/main/assets
+          tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C /tmp/deckcore_pkg .
+
+      - name: Build Debug APK (Full Error Report)
         run: |
           set -o pipefail
           if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee build_output.log || {
-              echo "================ КРАТКАЯ ВЫЖИМКА ОШИБОК ================"
-              grep -E "^e: |FAILURE:|What went wrong:|Caused by:" build_output.log | tail -n 25
-              echo "========================================================"
-              exit 1
-            }
+            chmod +x gradlew
+            BUILD_CMD="./gradlew assembleDebug --continue --stacktrace"
           else
-            gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build_output.log || {
-              echo "================ КРАТКАЯ ВЫЖИМКА ОШИБОК ================"
-              grep -E "^e: |FAILURE:|What went wrong:|Caused by:" build_output.log | tail -n 25
-              echo "========================================================"
-              exit 1
-            }
+            BUILD_CMD="gradle assembleDebug --continue --stacktrace"
+          fi
+          if ! $BUILD_CMD 2>&1 | tee /tmp/build_full.log; then
+            echo "========================================================"
+            echo "ВСЕ ОШИБКИ ПРОЕКТА ОДНИМ СПИСКОМ (БЕЗ ПРОКРУТКИ):"
+            echo "========================================================"
+            grep -E "^e: " /tmp/build_full.log || tail -n 45 /tmp/build_full.log
+            echo "========================================================"
+            exit 1
           fi
 
       - name: Upload DeckCore Engine APK
         uses: actions/upload-artifact@v4
         with:
-          name: DeckCore-v0.2.0-Engine-APK
+          name: DeckCore-v0.2.1-PS5-Build
           path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
