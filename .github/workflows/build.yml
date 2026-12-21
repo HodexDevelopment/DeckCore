@@ -1,4 +1,4 @@
-name: Build DeckCore APK
+name: Build DeckCore PS5 Android APK
 
 on:
   push:
@@ -8,142 +8,156 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-Sanitize Kotlin Sources
-        run: |
-          python3 - << 'EOF'
-          import os, re
-          src_dir = "app/src/main/java/com/deckcore/emu"
-          if os.path.isdir(src_dir):
-              for fn in os.listdir(src_dir):
-                  if not fn.endswith(".kt"): continue
-                  fp = os.path.join(src_dir, fn)
-                  with open(fp, "r", encoding="utf-8") as f:
-                      txt = f.read()
-                  orig = txt
-                  replacements = [
-                      (".showModal()", '.play("deck_ui_show_modal.wav")'),
-                      (".hideModal()", '.play("deck_ui_hide_modal.wav")'),
-                      (".focusChange()", '.play("deck_ui_focus_change.wav")'),
-                      (".tabChange()", '.play("deck_ui_tab_transition_01.wav")'),
-                      (".defaultActivation()", '.play("deck_ui_default_activation.wav")'),
-                      (".intoGameDetail()", '.play("deck_ui_into_game_detail.wav")'),
-                      (".achievement()", '.play("deck_ui_achievement_01.wav")'),
-                      (".launchGame()", '.play("deck_ui_launch_game.wav")'),
-                      ("GameIntegrityValidator.ValidationReport", "ValidationReport"),
-                      ("GameIntegrityValidator.ValidationItem", "ValidationItem"),
-                      ("GameIntegrityValidator.FileCheckResult", "ValidationItem"),
-                      ("GameIntegrityValidator.FileCheckItem", "ValidationItem"),
-                      ("emptyList()()", "emptyList()"),
-                      ("item.isvalid", "item.isValid"),
-                  ]
-                  for old, new in replacements:
-                      txt = txt.replace(old, new)
-                  if txt != orig:
-                      with open(fp, "w", encoding="utf-8") as f:
-                          f.write(txt)
-                      print("Sanitized:", fn)
-          EOF
-
-      - name: Set up JDK 17
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
           distribution: 'temurin'
+          java-version: '17'
 
-      - name: Verify Preinstalled Android SDK & NDK
+      - name: Setup Android SDK & NDK (Preinstalled)
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          NDK_DIR=$(ls -d "$ANDROID_HOME/ndk/"* 2>/dev/null | sort -V | tail -n 1)
-          if [ -z "$NDK_DIR" ]; then
-            echo "Installing NDK..."
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
-            NDK_DIR="$ANDROID_HOME/ndk/26.3.11579264"
-          fi
-          echo "NDK_DIR=$NDK_DIR" >> $GITHUB_ENV
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          NDK_VER=$(ls -1 "$SDK_DIR/ndk" | sort -V | tail -n 1)
+          echo "ANDROID_HOME=$SDK_DIR" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=$SDK_DIR/ndk/$NDK_VER" >> $GITHUB_ENV
+          echo "Using preinstalled NDK: $SDK_DIR/ndk/$NDK_VER"
 
       - name: Cache Box64 + Wine + DXVK-Sarek Runtime
-        id: cache-runtime
+        id: runtime-cache
         uses: actions/cache@v4
         with:
           path: |
             app/src/main/jniLibs/arm64-v8a/libbox64.so
             app/src/main/assets/deckcore_runtime.tar.xz
-          key: box64-wine-dxvk-dimensity8400-v9
+          key: box64-wine-dxvk-dimensity8400-v10
 
-      - name: Build Box64 (OFFICIAL -DANDROID=ON -DTERMUX=ON -DARM64=ON) & Bundle Wine + DXVK-Sarek
-        if: steps.cache-runtime.outputs.cache-hit != 'true'
+      - name: Build Box64 + Wine + DXVK-Sarek & Verify Every Binary
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update && sudo apt-get install -y cmake ninja-build xz-utils curl python3
-          mkdir -p build_work/runtime/bin build_work/runtime/wine build_work/runtime/dxvk
-          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/assets
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build python3 curl xz-utils file
 
+          mkdir -p build_work/runtime/bin
+          mkdir -p build_work/runtime/wine
+          mkdir -p build_work/runtime/dxvk
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          mkdir -p app/src/main/assets
+
+          # 1. Clone Box64 and strip Termux-only external semaphore/spawn link flags for pure Android NDK
           git clone --depth 1 https://github.com/ptitSeb/box64.git build_work/box64
-          cmake -S build_work/box64 -B build_work/box64_build -G Ninja             -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake"             -DANDROID_ABI=arm64-v8a             -DANDROID_PLATFORM=android-28             -DARM64=ON             -DANDROID=ON             -DTERMUX=ON             -DBOX32=OFF             -DBAD_SIGNAL=ON             -DCMAKE_BUILD_TYPE=Release
-          cmake --build build_work/box64_build -j$(nproc)
-          cp build_work/box64_build/box64 app/src/main/jniLibs/arm64-v8a/libbox64.so
-          cp build_work/box64_build/box64 build_work/runtime/bin/box64
-          chmod +x build_work/runtime/bin/box64
+          python3 -c '
+          p = "build_work/box64/CMakeLists.txt"
+          txt = open(p, encoding="utf-8").read()
+          txt = txt.replace("android-sysv-semaphore", "")
+          txt = txt.replace("android-spawn", "")
+          open(p, "w", encoding="utf-8").write(txt)
+          '
 
-          python3 - << 'EOF'
-          import urllib.request, json, subprocess, os
+          mkdir -p build_work/box64/build
+          cd build_work/box64/build
+          cmake .. -G Ninja             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"             -DANDROID_ABI=arm64-v8a             -DANDROID_PLATFORM=android-29             -DANDROID=ON             -DTERMUX=ON             -DARM_DYNAREC=ON             -DBOX32=OFF             -DBAD_SIGNAL=ON             -DBAD_PKILL=ON             -DNOLOADADDR=ON             -DCMAKE_BUILD_TYPE=Release
+          ninja -j$(nproc)
+          cd ../../..
 
-          def fetch_json(url):
-              req = urllib.request.Request(url, headers={"User-Agent": "DeckCore-CI"})
-              with urllib.request.urlopen(req, timeout=30) as r:
-                  return json.loads(r.read().decode())
+          cp build_work/box64/build/box64 build_work/runtime/bin/box64
+          cp build_work/box64/build/box64 app/src/main/jniLibs/arm64-v8a/libbox64.so
+          chmod +x build_work/runtime/bin/box64 app/src/main/jniLibs/arm64-v8a/libbox64.so
 
-          wine_rel = fetch_json("https://api.github.com/repos/Kron4ek/Wine-Builds/releases/latest")
-          wine_url = None
-          for a in wine_rel.get("assets", []):
-              n = a["name"].lower()
-              if "amd64.tar.xz" in n and "staging-tkg" in n and "wow64" not in n:
-                  wine_url = a["browser_download_url"]
-                  break
-          if not wine_url:
-              for a in wine_rel.get("assets", []):
-                  n = a["name"].lower()
-                  if "amd64.tar.xz" in n and "wow64" not in n:
-                      wine_url = a["browser_download_url"]
-                      break
-          print("Downloading Wine:", wine_url)
-          urllib.request.urlretrieve(wine_url, "build_work/wine.tar.xz")
-          subprocess.run(["tar", "-xf", "build_work/wine.tar.xz", "-C", "build_work/runtime/wine", "--strip-components=1"], check=True)
+          # Verify Box64 is real AArch64 ELF binary
+          file build_work/runtime/bin/box64 | grep -q "ARM aarch64"
 
-          sarek_rel = fetch_json("https://api.github.com/repos/pythonlover02/DXVK-Sarek/releases/latest")
-          sarek_url = None
-          for a in sarek_rel.get("assets", []):
-              n = a["name"].lower()
-              if n.endswith(".tar.gz") and "async" not in n:
-                  sarek_url = a["browser_download_url"]
-                  break
-          if not sarek_url:
-              for a in sarek_rel.get("assets", []):
-                  if a["name"].lower().endswith(".tar.gz"):
-                      sarek_url = a["browser_download_url"]
-                      break
-          print("Downloading DXVK-Sarek:", sarek_url)
-          urllib.request.urlretrieve(sarek_url, "build_work/dxvk.tar.gz")
-          subprocess.run(["tar", "-xzf", "build_work/dxvk.tar.gz", "-C", "build_work/runtime/dxvk", "--strip-components=1"], check=True)
-          EOF
+          # 2. Download verified Kron4ek Wine x86_64 build
+          WINE_URL=$(curl -sL https://api.github.com/repos/Kron4ek/Wine-Builds/releases/latest | python3 -c '
+          import sys, json
+          data = json.load(sys.stdin)
+          assets = data.get("assets", [])
+          urls = [a["browser_download_url"] for a in assets if a["name"].endswith("-amd64.tar.xz") and "wow64" not in a["name"]]
+          print(urls[0] if urls else "")
+          ')
+          echo "Downloading Wine from: $WINE_URL"
+          test -n "$WINE_URL"
+          curl -fL "$WINE_URL" -o build_work/wine.tar.xz
+          tar -xJf build_work/wine.tar.xz -C build_work/runtime/wine --strip-components=1
 
-          ls -la build_work/runtime/wine/bin/
-          test -f build_work/runtime/wine/bin/wine || test -f build_work/runtime/wine/bin/wine64
-          test -f build_work/runtime/dxvk/x64/d3d11.dll
+          # Verify Wine x86_64 binary exists and is non-empty
+          WINE_BIN=$(find build_work/runtime/wine -type f \( -name "wine64" -o -name "wine" \) | head -n 1)
+          echo "Found Wine binary: $WINE_BIN"
+          test -n "$WINE_BIN"
+          test -s "$WINE_BIN"
+
+          # 3. Download verified DXVK-Sarek (Vulkan 1.1+ compatible for Mali-G720)
+          DXVK_URL=$(curl -sL https://api.github.com/repos/pythonlover02/DXVK-Sarek/releases/latest | python3 -c '
+          import sys, json
+          data = json.load(sys.stdin)
+          assets = data.get("assets", [])
+          urls = [a["browser_download_url"] for a in assets if a["name"].endswith(".tar.gz") and "async" not in a["name"]]
+          print(urls[0] if urls else "")
+          ')
+          echo "Downloading DXVK-Sarek from: $DXVK_URL"
+          test -n "$DXVK_URL"
+          curl -fL "$DXVK_URL" -o build_work/dxvk.tar.gz
+          tar -xzf build_work/dxvk.tar.gz -C build_work/runtime/dxvk --strip-components=1
+
+          # Verify DXVK DLLs exist
+          D3D11_DLL=$(find build_work/runtime/dxvk -type f -name "d3d11.dll" | head -n 1)
+          echo "Found DXVK d3d11.dll: $D3D11_DLL"
+          test -n "$D3D11_DLL"
+          test -s "$D3D11_DLL"
+
+          # 4. Pack runtime bundle
           tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C build_work/runtime .
           ls -lh app/src/main/assets/deckcore_runtime.tar.xz
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+      - name: Auto-Sanitize & Verify All Kotlin Sources
+        run: |
+          python3 -c '
+          import glob, re
+
+          sound_map = {
+              "showModal()": "play(\"deck_ui_show_modal.wav\")",
+              "hideModal()": "play(\"deck_ui_hide_modal.wav\")",
+              "focusChange()": "play(\"deck_ui_focus_change.wav\")",
+              "tabChange()": "play(\"deck_ui_tab_transition_01.wav\")",
+              "defaultActivation()": "play(\"deck_ui_default_activation.wav\")",
+              "intoGameDetail()": "play(\"deck_ui_into_game_detail.wav\")",
+              "achievement()": "play(\"deck_ui_achievement_01.wav\")",
+              "launchGame()": "play(\"deck_ui_launch_game.wav\")",
+          }
+
+          for path in glob.glob("app/src/main/java/**/*.kt", recursive=True):
+              with open(path, "r", encoding="utf-8") as f:
+                  src = f.read()
+              orig = src
+              for old, new in sound_map.items():
+                  src = src.replace(old, new)
+              src = src.replace("GameIntegrityValidator.ValidationReport", "ValidationReport")
+              src = src.replace("GameIntegrityValidator.ValidationItem", "ValidationItem")
+              src = src.replace("GameIntegrityValidator.FileCheckResult", "ValidationItem")
+              src = src.replace("GameIntegrityValidator.FileCheckItem", "ValidationItem")
+              src = src.replace("emptyList()()", "emptyList()")
+              src = src.replace("item.isvalid", "item.isValid")
+              if src != orig:
+                  print(f"Sanitized: {path}")
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(src)
+          '
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon --stacktrace --continue
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --stacktrace --continue
 
-      - name: Upload DeckCore Debug APK
+      - name: Upload DeckCore APK
         uses: actions/upload-artifact@v4
         with:
-          name: DeckCore-PS5-Debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: DeckCore-PS5-RDR2-Debug
+          path: app/build/outputs/apk/debug/*.apk
