@@ -1,8 +1,8 @@
-name: Build DeckCore APK
+name: Build DeckCore PS5 Emulator APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ "main", "master" ]
   workflow_dispatch:
 
 jobs:
@@ -19,17 +19,6 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Configure Preinstalled Android SDK & NDK
-        run: |
-          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> $GITHUB_ENV
-          NDK_PATH=$(ls -d /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -n 1)
-          echo "ANDROID_NDK_HOME=$NDK_PATH" >> $GITHUB_ENV
-          echo "Using NDK at: $NDK_PATH"
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-
       - name: Cache Box64 + Wine + DXVK-Sarek Runtime
         id: cache-runtime
         uses: actions/cache@v4
@@ -37,54 +26,64 @@ jobs:
           path: |
             app/src/main/assets/deckcore_runtime.tar.xz
             app/src/main/jniLibs/arm64-v8a/libbox64.so
-          key: box64-wine-dxvk-dimensity8400-v4
+          key: box64-wine-dxvk-dimensity8400-v5
 
       - name: Build Box64 & Bundle Wine + DXVK-Sarek
         if: steps.cache-runtime.outputs.cache-hit != 'true'
         run: |
           set -e
-          sudo apt-get update && sudo apt-get install -y cmake ninja-build xz-utils curl jq python3
-          mkdir -p build_work/pkg/bin build_work/pkg/wine build_work/pkg/dxvk
-          mkdir -p app/src/main/assets app/src/main/jniLibs/arm64-v8a
+          sudo apt-get update -y
+          sudo apt-get install -y cmake ninja-build python3 curl tar xz-utils jq
 
-          # 1. Build Box64 ARM64 for Android
+          mkdir -p build_work/runtime/bin
+          mkdir -p build_work/runtime/wine
+          mkdir -p build_work/runtime/dxvk
+          mkdir -p app/src/main/assets
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+
+          NDK_PATH=$(ls -d "$ANDROID_HOME/ndk/"* | sort -V | tail -n 1)
+          echo "Using NDK: $NDK_PATH"
+
           git clone --depth 1 https://github.com/ptitSeb/box64.git build_work/box64
-          mkdir -p build_work/box64/build && cd build_work/box64/build
-          NDK_PATH=$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n 1)
-          cmake .. -GNinja             -DCMAKE_TOOLCHAIN_FILE="$NDK_PATH/build/cmake/android.toolchain.cmake"             -DANDROID_ABI=arm64-v8a             -DANDROID_PLATFORM=android-29             -DARM_DYNAREC=ON             -DCMAKE_BUILD_TYPE=Release
-          ninja -j$(nproc)
-          cp box64 ../../../build_work/pkg/bin/box64
-          cp box64 ../../../app/src/main/jniLibs/arm64-v8a/libbox64.so
-          cd ../../..
+          cmake -S build_work/box64 -B build_work/box64_build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_PATH/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DANDROID_LD=lld \
+            -DARM_DYNAREC=ON \
+            -DBOX32=OFF \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build_work/box64_build -j$(nproc)
 
-          # 2. Download Wine x86_64 (Kron4ek Wine-Builds)
-          WINE_URL=$(curl -s https://api.github.com/repos/Kron4ek/Wine-Builds/releases/latest | jq -r '.assets[] | select(.name | test("wine-[0-9.]+-amd64\\.tar\\.xz$")) | .browser_download_url' | head -n 1)
-          echo "Downloading Wine from: $WINE_URL"
+          cp build_work/box64_build/box64 build_work/runtime/bin/box64
+          chmod +x build_work/runtime/bin/box64
+          cp build_work/box64_build/box64 app/src/main/jniLibs/arm64-v8a/libbox64.so
+
+          WINE_URL=$(curl -sL https://api.github.com/repos/Kron4ek/Wine-Builds/releases/latest | jq -r '.assets[] | select(.name | test("wine-.*-amd64\\.tar\\.xz$")) | .browser_download_url' | head -n 1)
+          echo "Downloading Wine: $WINE_URL"
           curl -L "$WINE_URL" -o build_work/wine.tar.xz
-          tar -xf build_work/wine.tar.xz -C build_work/pkg/wine --strip-components=1
+          tar -xJf build_work/wine.tar.xz -C build_work/runtime/wine --strip-components=1
 
-          # 3. Download DXVK-Sarek (Mali Vulkan 1.1/1.2 compatible)
-          DXVK_URL=$(curl -s https://api.github.com/repos/pythonlover02/DXVK-Sarek/releases/latest | jq -r '.assets[] | select(.name | test("dxvk-sarek-.*\\.tar\\.gz$")) | .browser_download_url' | head -n 1)
-          echo "Downloading DXVK-Sarek from: $DXVK_URL"
+          DXVK_URL=$(curl -sL https://api.github.com/repos/pythonlover02/DXVK-Sarek/releases/latest | jq -r '.assets[] | select(.name | test("dxvk-sarek-.*\\.tar\\.gz$")) | .browser_download_url' | head -n 1)
+          echo "Downloading DXVK-Sarek: $DXVK_URL"
           curl -L "$DXVK_URL" -o build_work/dxvk.tar.gz
-          tar -xzf build_work/dxvk.tar.gz -C build_work/pkg/dxvk --strip-components=1
+          tar -xzf build_work/dxvk.tar.gz -C build_work/runtime/dxvk --strip-components=1
 
-          # Verify required binaries exist
-          test -f build_work/pkg/bin/box64
-          test -f build_work/pkg/wine/bin/wine64
-          test -f build_work/pkg/dxvk/x64/d3d11.dll
+          test -f build_work/runtime/bin/box64
+          test -f build_work/runtime/wine/bin/wine64
+          test -f build_work/runtime/dxvk/x64/d3d11.dll
 
-          # 4. Pack runtime archive
-          tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C build_work/pkg .
+          tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C build_work runtime
           ls -lh app/src/main/assets/deckcore_runtime.tar.xz
 
-      - name: Build Debug APK (Full Error Report)
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace --continue
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
 
-      - name: Upload Debug APK
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --no-daemon --stacktrace --continue
+
+      - name: Upload DeckCore Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: DeckCore-Debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: DeckCore-PS5-RDR2-Debug
+          path: app/build/outputs/apk/debug/*.apk
