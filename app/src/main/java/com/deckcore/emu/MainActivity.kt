@@ -430,12 +430,12 @@ fun DeckCorePS5Shell() {
 
                                     IconButton(
                                         onClick = {
-                                            audio.showModal()
+                                            audio.play("deck_ui_show_modal.wav")
                                             showIntegrityDialog = true
                                             isCheckingIntegrity = true
                                             scope.launch {
                                                 val targetDir = File(currentGame.exePath).parentFile ?: File("/storage/emulated/0/Games/RDR2")
-                                                integrityReport = GameIntegrityValidator.validateGameDirectory(targetDir)
+                                                integrityReport = GameIntegrityValidator.validateGameDirectory(targetDir.absolutePath)
                                                 isCheckingIntegrity = false
                                             }
                                         },
@@ -460,7 +460,7 @@ fun DeckCorePS5Shell() {
                                     modifier = Modifier
                                         .width(190.dp)
                                         .clickable {
-                                            audio.intoGameDetail()
+                                            audio.play("deck_ui_into_game_detail.wav")
                                             showTrophiesDialog = true
                                         }
                                 ) {
@@ -509,7 +509,7 @@ fun DeckCorePS5Shell() {
                                 DeckCoreStorage.saveGames(context, games.drop(2))
                                 selectedGameIndex = games.lastIndex
                                 topTab = 0
-                                audio.achievement()
+                                audio.play("deck_ui_achievement_01.wav")
                                 statusToast = "Добавлено в библиотеку: ${newGame.title}"
                             }
                         }
