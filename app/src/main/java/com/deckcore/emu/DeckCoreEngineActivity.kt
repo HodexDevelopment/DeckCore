@@ -36,12 +36,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.InputStreamReader
+import java.nio.charset.StandardCharsets
+import java.util.zip.GZIPInputStream
 
 class DeckCoreEngineActivity : ComponentActivity() {
 
@@ -82,6 +87,16 @@ class DeckCoreEngineActivity : ComponentActivity() {
                         startActivity(intentPerm)
                     } catch (_: Exception) {
                         startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    }
+                    var waited = 0
+                    while (!Environment.isExternalStorageManager() && waited < 25) {
+                        delay(1000)
+                        waited++
+                    }
+                    if (Environment.isExternalStorageManager()) {
+                        appendLog("[OK] Разрешение 'Доступ ко всем файлам' успешно выдано!")
+                    } else {
+                        appendLog("[WARN] Разрешение не выдано вовремя — запись system.xml может быть ограничена.")
                     }
                 }
 
@@ -289,7 +304,7 @@ class DeckCoreEngineActivity : ComponentActivity() {
 
         var wineBin = findExecutableRecursive(File(runtimeDir, "wine"), setOf("wine64", "wine"))
         if (!box64Bin.exists() || wineBin == null) {
-            extractRuntimeArchive(runtimeDir, onLog)
+            extractNativeTarGz(runtimeDir, onLog)
             if (nativeBox64.exists()) {
                 box64Bin = nativeBox64
             } else {
@@ -327,39 +342,38 @@ class DeckCoreEngineActivity : ComponentActivity() {
             val settingsDir = File(gameDir, "Settings").apply { mkdirs() }
             val systemXml = File(settingsDir, "system.xml")
             val xmlContent = """
-<?xml version="1.0" encoding="UTF-8"?>
-<rage__fwuiSystemSettingsCollection>
-  <version value="37" />
-  <configSource>kSettingsConfig_Auto</configSource>
-  <graphics>
-    <tessellation>kSettingLevel_Off</tessellation>
-    <shadowQuality>kSettingLevel_Low</shadowQuality>
-    <farShadowQuality>kSettingLevel_Off</farShadowQuality>
-    <reflectionQuality>kSettingLevel_Low</reflectionQuality>
-    <mirrorQuality>kSettingLevel_Low</mirrorQuality>
-    <ssao>kSettingLevel_Low</ssao>
-    <textureQuality>kSettingLevel_Medium</textureQuality>
-    <particleQuality>kSettingLevel_Low</particleQuality>
-    <waterQuality>kSettingLevel_Low</waterQuality>
-    <volumetricsQuality>kSettingLevel_Off</volumetricsQuality>
-    <lightingQuality>kSettingLevel_Low</lightingQuality>
-    <ambientLightingQuality>kSettingLevel_Low</ambientLightingQuality>
-    <anisotropicFiltering value="2" />
-    <taa>kSettingLevel_Medium</taa>
-    <fxaaEnabled value="false" />
-    <msaa value="0" />
-    <graphicsAPI>kSettingAPI_Vulkan</graphicsAPI>
-  </graphics>
-  <video>
-    <screenWidth value="1280" />
-    <screenHeight value="720" />
-    <refreshRateNumerator value="30" />
-    <refreshRateDenominator value="1" />
-    <windowed value="0" />
-    <vSync value="1" />
-  </video>
-</rage__fwuiSystemSettingsCollection>
-""".trimIndent()
+                <?xml version="1.0" encoding="UTF-8"?>
+                <rage__fwuiSystemSettingsCollection>
+                  <version value="37" />
+                  <graphics>
+                    <tessellation value="kSettingLevel_Low" />
+                    <shadowQuality value="kSettingLevel_Low" />
+                    <farShadowQuality value="kSettingLevel_Low" />
+                    <reflectionQuality value="kSettingLevel_Low" />
+                    <mirrorQuality value="kSettingLevel_Low" />
+                    <ssao value="kSettingLevel_Off" />
+                    <textureQuality value="kSettingLevel_Medium" />
+                    <particleQuality value="kSettingLevel_Low" />
+                    <waterQuality value="kSettingLevel_Low" />
+                    <volumetricsQuality value="kSettingLevel_Low" />
+                    <lightingQuality value="kSettingLevel_Low" />
+                    <ambientLightingQuality value="kSettingLevel_Low" />
+                  </graphics>
+                  <advancedGraphics>
+                    <API>kSettingAPI_Vulkan</API>
+                    <locked value="true" />
+                    <asyncComputeEnabled value="true" />
+                    <transferQueuesEnabled value="true" />
+                  </advancedGraphics>
+                  <video>
+                    <screenWidth value="1280" />
+                    <screenHeight value="720" />
+                    <refreshRateNumerator value="30" />
+                    <refreshRateDenominator value="1" />
+                    <vSync value="1" />
+                  </video>
+                </rage__fwuiSystemSettingsCollection>
+            """.trimIndent()
             systemXml.writeText(xmlContent)
             onLog("[OK] Профиль system.xml (720p / 30 FPS / Vulkan) записан.")
         } catch (e: Exception) {
@@ -426,44 +440,158 @@ class DeckCoreEngineActivity : ComponentActivity() {
         }
     }
 
-    private fun extractRuntimeArchive(targetDir: File, onLog: (String) -> Unit) {
+    private fun extractNativeTarGz(targetDir: File, onLog: (String) -> Unit) {
         val assetNames = assets.list("") ?: emptyArray()
         val archiveName = assetNames.firstOrNull { it.startsWith("deckcore_runtime") }
         if (archiveName == null) {
             onLog("[WARN] Архив среды выполнения не найден в assets.")
             return
         }
-        try {
-            val sizeMb = assets.openFd(archiveName).length / (1024 * 1024)
-            onLog("[UNPACK] Распаковка ядра ($sizeMb МБ)...")
-        } catch (_: Exception) {
-            onLog("[UNPACK] Распаковка ядра ($archiveName)...")
-        }
-
-        val tempArchive = File(cacheDir, archiveName)
-        assets.open(archiveName).use { input ->
-            FileOutputStream(tempArchive).use { output ->
-                input.copyTo(output)
-            }
-        }
+        onLog("[UNPACK] Нативная распаковка $archiveName через GZIPInputStream...")
+        var extractedFiles = 0
+        var paxNextPath: String? = null
 
         try {
-            if (archiveName.endsWith(".tar.xz")) {
-                val pb = ProcessBuilder("tar", "-xJf", tempArchive.absolutePath, "-C", targetDir.absolutePath)
-                pb.redirectErrorStream(true)
-                val p = pb.start()
-                p.waitFor()
-            } else if (archiveName.endsWith(".tar.gz")) {
-                val pb = ProcessBuilder("tar", "-xzf", tempArchive.absolutePath, "-C", targetDir.absolutePath)
-                pb.redirectErrorStream(true)
-                val p = pb.start()
-                p.waitFor()
+            assets.open(archiveName).use { rawStream ->
+                val gzStream = GZIPInputStream(BufferedInputStream(rawStream, 65536))
+                val header = ByteArray(512)
+                while (readFully(gzStream, header)) {
+                    if (header.all { it == 0.toByte() }) break
+
+                    val rawName = parseTarString(header, 0, 100)
+                    val mode = parseTarOctal(header, 100, 8)
+                    val size = parseTarOctal(header, 124, 12)
+                    val typeFlag = header[156].toInt().toChar()
+                    val prefix = parseTarString(header, 345, 155)
+
+                    val entryPath = paxNextPath ?: if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName
+                    paxNextPath = null
+
+                    if (typeFlag == 'x' || typeFlag == 'g') {
+                        val paxBytes = readExactBytes(gzStream, size)
+                        skipTarPadding(gzStream, size)
+                        if (typeFlag == 'x') {
+                            val paxText = String(paxBytes, StandardCharsets.UTF_8)
+                            paxText.lines().forEach { line ->
+                                val idx = line.indexOf(" path=")
+                                if (idx != -1) {
+                                    paxNextPath = line.substring(idx + 6).trim()
+                                }
+                            }
+                        }
+                        continue
+                    }
+
+                    val cleanRel = entryPath.removePrefix("./").trimStart('/')
+                    if (cleanRel.isEmpty()) {
+                        skipTarBytesAndPadding(gzStream, size)
+                        continue
+                    }
+
+                    val outFile = File(targetDir, cleanRel)
+                    if (typeFlag == '5' || cleanRel.endsWith("/")) {
+                        outFile.mkdirs()
+                        skipTarBytesAndPadding(gzStream, size)
+                    } else if (typeFlag == '2') {
+                        val linkTarget = parseTarString(header, 157, 100)
+                        skipTarBytesAndPadding(gzStream, size)
+                        outFile.parentFile?.mkdirs()
+                        try {
+                            ProcessBuilder("ln", "-sf", linkTarget, outFile.absolutePath).start().waitFor()
+                        } catch (_: Exception) {
+                        }
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            copyExactBytes(gzStream, fos, size)
+                        }
+                        skipTarPadding(gzStream, size)
+                        if ((mode and 64L) != 0L || cleanRel.contains("/bin/")) {
+                            outFile.setExecutable(true, false)
+                        }
+                        extractedFiles++
+                    }
+                }
             }
-            onLog("[OK] Среда Box64 + Wine + DXVK распакована.")
+            onLog("[OK] Нативно распаковано файлов: $extractedFiles")
         } catch (e: Exception) {
-            onLog("[ERR] Ошибка распаковки: ${e.message}")
-        } finally {
-            tempArchive.delete()
+            onLog("[ERR] Ошибка нативной распаковки: ${e.message}")
+        }
+    }
+
+    private fun readFully(input: InputStream, buf: ByteArray): Boolean {
+        var offset = 0
+        while (offset < buf.size) {
+            val r = input.read(buf, offset, buf.size - offset)
+            if (r <= 0) return false
+            offset += r
+        }
+        return true
+    }
+
+    private fun readExactBytes(input: InputStream, size: Long): ByteArray {
+        val len = size.toInt().coerceAtLeast(0)
+        val out = ByteArray(len)
+        var offset = 0
+        while (offset < len) {
+            val r = input.read(out, offset, len - offset)
+            if (r <= 0) break
+            offset += r
+        }
+        return out
+    }
+
+    private fun copyExactBytes(input: InputStream, out: FileOutputStream, size: Long) {
+        val buf = ByteArray(32768)
+        var remaining = size
+        while (remaining > 0) {
+            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+            val r = input.read(buf, 0, toRead)
+            if (r <= 0) break
+            out.write(buf, 0, r)
+            remaining -= r
+        }
+    }
+
+    private fun skipTarPadding(input: InputStream, size: Long) {
+        val rem = size % 512L
+        if (rem != 0L) {
+            skipExact(input, 512L - rem)
+        }
+    }
+
+    private fun skipTarBytesAndPadding(input: InputStream, size: Long) {
+        if (size > 0) skipExact(input, size)
+        skipTarPadding(input, size)
+    }
+
+    private fun skipExact(input: InputStream, count: Long) {
+        var remaining = count
+        val discard = ByteArray(4096)
+        while (remaining > 0) {
+            val toRead = minOf(discard.size.toLong(), remaining).toInt()
+            val r = input.read(discard, 0, toRead)
+            if (r <= 0) break
+            remaining -= r
+        }
+    }
+
+    private fun parseTarString(buf: ByteArray, offset: Int, length: Int): String {
+        var end = offset
+        val limit = offset + length
+        while (end < limit && buf[end] != 0.toByte()) {
+            end++
+        }
+        return String(buf, offset, end - offset, StandardCharsets.UTF_8).trim()
+    }
+
+    private fun parseTarOctal(buf: ByteArray, offset: Int, length: Int): Long {
+        val str = parseTarString(buf, offset, length).trim()
+        if (str.isEmpty()) return 0L
+        return try {
+            str.toLong(8)
+        } catch (_: Exception) {
+            0L
         }
     }
 
