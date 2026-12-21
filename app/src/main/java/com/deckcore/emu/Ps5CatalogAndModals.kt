@@ -475,8 +475,7 @@ fun IntegrityCheckModal(
                         )
                     }
                 } else {
-                    val itemsList: List<val itemsList: List<ValidationItem> = report?.items ?: emptyList()> =
-                        report?.items ?: emptyList()
+                    val itemsList: List<ValidationItem> = report?.items ?: emptyList()
 
                     if (itemsList.isEmpty()) {
                         Text(
