@@ -20,9 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -85,7 +83,7 @@ fun DeckCorePS5Shell() {
     var showIntegrityDialog by remember { mutableStateOf(false) }
     var showControlCenter by remember { mutableStateOf(false) }
 
-    var integrityReport by remember { mutableStateOf<GameIntegrityValidator.ValidationReport?>(null) }
+    var integrityReport by remember { mutableStateOf<ValidationReport?>(null) }
     var isCheckingIntegrity by remember { mutableStateOf(false) }
 
     var seamlessLaunchingGame by remember { mutableStateOf<GameEntry?>(null) }
@@ -130,21 +128,21 @@ fun DeckCorePS5Shell() {
             if (existingIdx >= 0) {
                 selectedGameIndex = existingIdx
                 topTab = 0
-                audio.focusChange()
+                audio.play("deck_ui_focus_change.wav")
                 statusToast = "Игра уже добавлена: ${resolved.title}"
             } else {
                 games.add(resolved)
                 DeckCoreStorage.saveGames(context, games.drop(2))
                 selectedGameIndex = games.lastIndex
                 topTab = 0
-                audio.achievement()
+                audio.play("deck_ui_achievement_01.wav")
                 statusToast = "Добавлено: ${resolved.title}"
             }
         }
     }
 
     fun startSeamlessLaunch(game: GameEntry) {
-        audio.launchGame()
+        audio.play("deck_ui_launch_game.wav")
         seamlessFadeOut = false
         seamlessLaunchingGame = game
         scope.launch {
@@ -223,7 +221,7 @@ fun DeckCorePS5Shell() {
                                 indication = null
                             ) {
                                 if (topTab != idx) {
-                                    audio.tabChange()
+                                    audio.play("deck_ui_tab_transition_01.wav")
                                     topTab = idx
                                 }
                             }
@@ -237,7 +235,7 @@ fun DeckCorePS5Shell() {
                 ) {
                     IconButton(
                         onClick = {
-                            audio.defaultActivation()
+                            audio.play("deck_ui_default_activation.wav")
                             topTab = 1
                         },
                         modifier = Modifier
@@ -250,7 +248,7 @@ fun DeckCorePS5Shell() {
 
                     IconButton(
                         onClick = {
-                            audio.intoGameDetail()
+                            audio.play("deck_ui_into_game_detail.wav")
                             showSettingsDialog = true
                         },
                         modifier = Modifier
@@ -268,7 +266,7 @@ fun DeckCorePS5Shell() {
                             .clip(CircleShape)
                             .background(Color(0x26FFFFFF))
                             .clickable {
-                                audio.showModal()
+                                audio.play("deck_ui_show_modal.wav")
                                 showProfileDialog = true
                             }
                             .padding(horizontal = 10.dp, vertical = 5.dp)
@@ -330,14 +328,14 @@ fun DeckCorePS5Shell() {
                                             indication = null
                                         ) {
                                             if (selectedGameIndex != index) {
-                                                audio.focusChange()
+                                                audio.play("deck_ui_focus_change.wav")
                                                 selectedGameIndex = index
                                             }
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (Ps5SystemApps.isSystemTile(item)) {
-                                        Ps5SystemApps.SystemTileIcon(game = item, isSelected = isSelected)
+                                        Ps5SystemApps.SystemTileIcon(game = item)
                                     } else {
                                         AsyncImage(
                                             model = item.coverUrl,
@@ -369,7 +367,7 @@ fun DeckCorePS5Shell() {
                                     .background(Color(0x55121826))
                                     .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(8.dp))
                                     .clickable {
-                                        audio.defaultActivation()
+                                        audio.play("deck_ui_default_activation.wav")
                                         exePicker.launch(arrayOf("*/*"))
                                     },
                                 contentAlignment = Alignment.Center
@@ -479,7 +477,7 @@ fun DeckCorePS5Shell() {
                                     modifier = Modifier
                                         .width(170.dp)
                                         .clickable {
-                                            audio.intoGameDetail()
+                                            audio.play("deck_ui_into_game_detail.wav")
                                             showTrophiesDialog = true
                                         }
                                 ) {
