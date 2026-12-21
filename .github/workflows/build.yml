@@ -23,8 +23,8 @@ jobs:
         id: cache-runtime
         uses: actions/cache@v4
         with:
-          path: app/src/main/assets/deckcore_runtime.tar.xz
-          key: box64-wine-dxvk-dimensity8400-v15
+          path: app/src/main/assets/deckcore_runtime.tar.gz
+          key: box64-wine-dxvk-dimensity8400-gz-v1
 
       - name: Build Box64 & Bundle Binary Wine + DXVK-Sarek
         if: steps.cache-runtime.outputs.cache-hit != 'true'
@@ -108,8 +108,9 @@ jobs:
           file "$WINE_BIN" | grep -E "ELF 64-bit.*x86-64"
           file "$D3D11_DLL" | grep -E "PE32\+ executable.*DLL"
 
-          tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C build_work/runtime .
-          ls -lh app/src/main/assets/deckcore_runtime.tar.xz
+          rm -f app/src/main/assets/deckcore_runtime.tar.xz
+          tar -czf app/src/main/assets/deckcore_runtime.tar.gz -C build_work/runtime .
+          ls -lh app/src/main/assets/deckcore_runtime.tar.gz
 
       - name: Auto-Sanitize & Verify All Kotlin Sources
         run: |
