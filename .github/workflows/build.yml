@@ -24,20 +24,20 @@ jobs:
         with:
           gradle-version: '8.5'
 
-      - name: Cache Official Box64 ARM64 Build
+      - name: Cache Official Box64 ARM64 + Wine + DXVK-Sarek
         id: cache-box64
         uses: actions/cache@v4
         with:
           path: |
             app/src/main/jniLibs/arm64-v8a/libbox64.so
             app/src/main/assets/deckcore_runtime.tar.xz
-          key: box64-arm64-dimensity8400-v2
+          key: box64-wine-dxvk-dimensity8400-v3
 
-      - name: Build Official Box64 ARM64 from Source
+      - name: Build Official Box64 ARM64 & Package Wine + DXVK-Sarek
         if: steps.cache-box64.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq cmake gcc-aarch64-linux-gnu g++-aarch64-linux-gnu xz-utils git
+          sudo apt-get install -y -qq cmake gcc-aarch64-linux-gnu g++-aarch64-linux-gnu xz-utils git curl jq tar
           git clone --depth 1 https://github.com/ptitSeb/box64.git /tmp/box64_src
           mkdir -p /tmp/box64_src/build
           cd /tmp/box64_src/build
@@ -60,12 +60,26 @@ jobs:
           cp "$BOX64_BIN" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libbox64.so"
           chmod +x "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libbox64.so"
 
-      - name: Package DeckCore PS5 Quality Lite Profile
-        run: |
-          mkdir -p /tmp/deckcore_pkg/bin /tmp/deckcore_pkg/conf
-          if [ -f "app/src/main/jniLibs/arm64-v8a/libbox64.so" ]; then
-            cp app/src/main/jniLibs/arm64-v8a/libbox64.so /tmp/deckcore_pkg/bin/box64
+          mkdir -p /tmp/deckcore_pkg/bin /tmp/deckcore_pkg/conf /tmp/deckcore_pkg/wine /tmp/deckcore_pkg/dxvk
+          cp "$BOX64_BIN" /tmp/deckcore_pkg/bin/box64
+          chmod +x /tmp/deckcore_pkg/bin/box64
+
+          WINE_URL=$(curl -sL https://api.github.com/repos/Kron4ek/Wine-Builds/releases/latest | jq -r '.assets[] | select(.name | test("wine-.*-amd64\\.tar\\.xz$")) | .browser_download_url' | head -n 1)
+          if [ -n "$WINE_URL" ] && [ "$WINE_URL" != "null" ]; then
+            echo "Downloading Wine x86_64 for Box64: $WINE_URL"
+            curl -sL "$WINE_URL" -o /tmp/wine.tar.xz
+            tar -xJf /tmp/wine.tar.xz -C /tmp/deckcore_pkg/wine --strip-components=1
+            rm -f /tmp/wine.tar.xz
           fi
+
+          DXVK_URL=$(curl -sL https://api.github.com/repos/pythonlover02/DXVK-Sarek/releases/latest | jq -r '.assets[] | select(.name | test("dxvk-sarek-.*\\.tar\\.gz$")) | .browser_download_url' | head -n 1)
+          if [ -n "$DXVK_URL" ] && [ "$DXVK_URL" != "null" ]; then
+            echo "Downloading DXVK-Sarek for Mali-G720: $DXVK_URL"
+            curl -sL "$DXVK_URL" -o /tmp/dxvk.tar.gz
+            tar -xzf /tmp/dxvk.tar.gz -C /tmp/deckcore_pkg/dxvk --strip-components=1
+            rm -f /tmp/dxvk.tar.gz
+          fi
+
           cat << 'EOF' > /tmp/deckcore_pkg/conf/deckcore_env.conf
           PROFILE=PS5_QUALITY_LITE
           DXVK_FRAME_RATE=30
@@ -76,8 +90,9 @@ jobs:
           BOX64_DYNAREC_FASTROUND=1
           MESA_GL_VERSION_OVERRIDE=4.6
           EOF
-          mkdir -p app/src/main/assets
-          tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C /tmp/deckcore_pkg .
+
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/assets"
+          tar -cJf "$GITHUB_WORKSPACE/app/src/main/assets/deckcore_runtime.tar.xz" -C /tmp/deckcore_pkg .
 
       - name: Build Debug APK (Full Error Report)
         run: |
