@@ -531,7 +531,7 @@ fun DeckCorePS5Shell() {
                 .navigationBarsPadding()
                 .padding(bottom = 8.dp)
                 .clickable {
-                    audio.showModal()
+                    audio.play("deck_ui_show_modal.wav")
                     showControlCenter = !showControlCenter
                 }
         ) {
@@ -570,7 +570,7 @@ fun DeckCorePS5Shell() {
                     }
                     TextButton(onClick = {
                         showControlCenter = false
-                        audio.intoGameDetail()
+                        audio.play("deck_ui_into_game_detail.wav")
                         showSettingsDialog = true
                     }) {
                         Text("Пресет: PS5 Quality Lite (30 FPS)", fontFamily = SstFontFamily, color = Color(0xFF60A5FA))
