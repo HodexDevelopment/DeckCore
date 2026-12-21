@@ -40,7 +40,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
@@ -88,10 +87,10 @@ class DeckCoreEngineActivity : ComponentActivity() {
                     } catch (_: Exception) {
                         startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                     }
-                    var waitCount = 0
-                    while (!Environment.isExternalStorageManager() && waitCount < 30) {
+                    var waited = 0
+                    while (!Environment.isExternalStorageManager() && waited < 30) {
                         delay(500)
-                        waitCount++
+                        waited++
                     }
                 }
 
@@ -292,25 +291,22 @@ class DeckCoreEngineActivity : ComponentActivity() {
         onLog("[2/4] Проверка бинарников Box64 ARM64 + Wine + DXVK-Sarek...")
 
         val nativeBox64 = File(applicationInfo.nativeLibraryDir, "libbox64.so")
-        var box64Bin = File(runtimeDir, "bin/box64")
-        if (nativeBox64.exists()) {
-            box64Bin = nativeBox64
+        var wineBin = findWineBinary(File(runtimeDir, "wine"))
+        if (wineBin == null) {
+            extractRuntimeArchive(runtimeDir, onLog)
+            wineBin = findWineBinary(File(runtimeDir, "wine"))
         }
 
-        var wineBin = findExecutableRecursive(File(runtimeDir, "wine"), setOf("wine64", "wine"))
-        if (!box64Bin.exists() || wineBin == null) {
-            extractRuntimeArchive(runtimeDir, onLog)
-            if (nativeBox64.exists()) {
-                box64Bin = nativeBox64
-            } else {
-                box64Bin = findExecutableRecursive(runtimeDir, setOf("box64")) ?: box64Bin
-            }
-            wineBin = findExecutableRecursive(File(runtimeDir, "wine"), setOf("wine64", "wine"))
+        val box64Bin = if (nativeBox64.exists()) {
+            nativeBox64
+        } else {
+            val extractedBox64 = File(runtimeDir, "bin/box64")
+            extractedBox64.setExecutable(true, false)
+            extractedBox64
         }
 
         if (box64Bin.exists()) {
-            box64Bin.setExecutable(true, false)
-            onLog("[OK] Box64 ARM64 готов: ${box64Bin.absolutePath}")
+            onLog("[OK] Box64 ARM64 готов (nativeDir): ${box64Bin.absolutePath}")
         } else {
             onLog("[ERR] Модуль Box64 не найден.")
             return
@@ -410,6 +406,10 @@ class DeckCoreEngineActivity : ComponentActivity() {
                 env["BOX64_DYNAREC_FASTNAN"] = "1"
                 env["BOX64_DYNAREC_FASTROUND"] = "1"
                 env["BOX64_MALI"] = "1"
+                val wineBinDir = wineBin.parentFile?.absolutePath ?: ""
+                val wineLibDir = File(runtimeDir, "wine/lib").absolutePath
+                env["PATH"] = "$wineBinDir:${env["PATH"] ?: "/system/bin"}"
+                env["BOX64_LD_LIBRARY_PATH"] = "$wineLibDir:${File(runtimeDir, "wine/lib/wine/x86_64-unix").absolutePath}"
             }
 
             activeProcess = pb.start()
@@ -442,132 +442,123 @@ class DeckCoreEngineActivity : ComponentActivity() {
             onLog("[WARN] Архив среды выполнения не найден в assets.")
             return
         }
-
         onLog("[UNPACK] Нативная распаковка $archiveName...")
+
         try {
             val rawStream = BufferedInputStream(assets.open(archiveName), 65536)
             rawStream.mark(4)
+            val b0 = rawStream.read()
             val b1 = rawStream.read()
-            val b2 = rawStream.read()
             rawStream.reset()
 
-            val tarStream: InputStream = if (b1 == 0x1F && b2 == 0x8B) {
-                onLog("[INFO] Обнаружен поток GZIP, разжимаем нативно...")
+            val isGzip = (b0 == 0x1F && b1 == 0x8B)
+            val tarStream: InputStream = if (isGzip) {
+                onLog("[INFO] Обнаружен поток GZIP, распаковываем...")
                 BufferedInputStream(GZIPInputStream(rawStream, 65536), 65536)
             } else {
                 onLog("[INFO] Обнаружен прямой поток TAR, читаем без GZIP...")
                 rawStream
             }
 
-            var extractedFiles = 0
+            var extractedCount = 0
             tarStream.use { stream ->
                 val header = ByteArray(512)
                 val copyBuf = ByteArray(65536)
                 while (true) {
-                    val readHeader = readFully(stream, header)
+                    val readHeader = readFully(stream, header, 512)
                     if (readHeader < 512) break
                     if (header.all { it == 0.toByte() }) break
 
-                    val name = parseTarString(header, 0, 100)
-                    val size = parseTarOctal(header, 124, 12)
+                    val name = extractString(header, 0, 100)
+                    val prefix = extractString(header, 345, 155)
+                    val fullName = if (prefix.isNotEmpty()) "$prefix/$name" else name
+                    val sizeStr = extractString(header, 124, 12).trim()
+                    val fileSize = sizeStr.toLongOrNull(8) ?: 0L
                     val typeFlag = header[156].toInt().toChar()
-                    val prefix = parseTarString(header, 345, 155)
-                    val fullPath = if (prefix.isNotEmpty()) "$prefix/$name" else name
-                    val cleanRel = fullPath.removePrefix("./").trimStart('/')
 
-                    if (cleanRel.isNotEmpty() && !cleanRel.contains("..")) {
-                        val outFile = File(targetDir, cleanRel)
-                        if (typeFlag == '5' || cleanRel.endsWith("/")) {
+                    val cleanPath = fullName.removePrefix("./").trim()
+                    if (cleanPath.isNotEmpty() && !cleanPath.contains("..")) {
+                        val outFile = File(targetDir, cleanPath)
+                        if (typeFlag == '5' || cleanPath.endsWith("/")) {
                             outFile.mkdirs()
                         } else if (typeFlag == '0' || typeFlag == ' ') {
                             outFile.parentFile?.mkdirs()
-                            BufferedOutputStream(FileOutputStream(outFile), 65536).use { out ->
-                                var remaining = size
+                            FileOutputStream(outFile).use { fos ->
+                                var remaining = fileSize
                                 while (remaining > 0) {
                                     val toRead = minOf(copyBuf.size.toLong(), remaining).toInt()
                                     val n = stream.read(copyBuf, 0, toRead)
                                     if (n <= 0) break
-                                    out.write(copyBuf, 0, n)
+                                    fos.write(copyBuf, 0, n)
                                     remaining -= n
                                 }
                             }
-                            outFile.setExecutable(true, false)
-                            extractedFiles++
+                            if (cleanPath.contains("/bin/") || cleanPath.endsWith("wine") || cleanPath.endsWith("wine64") || cleanPath.endsWith("box64")) {
+                                outFile.setExecutable(true, false)
+                            }
+                            extractedCount++
                         } else {
-                            skipFully(stream, size)
+                            skipFully(stream, fileSize)
                         }
                     } else {
-                        skipFully(stream, size)
+                        skipFully(stream, fileSize)
                     }
 
-                    val padBytes = ((512L - (size % 512L)) % 512L)
-                    if (padBytes > 0) {
-                        skipFully(stream, padBytes)
+                    val remainder = (512 - (fileSize % 512)) % 512
+                    if (remainder > 0) {
+                        skipFully(stream, remainder)
                     }
                 }
             }
-            onLog("[OK] Нативная распаковка завершена: извлечено $extractedFiles файлов.")
+            onLog("[OK] Нативная распаковка завершена: извлечено $extractedCount файлов.")
         } catch (e: Exception) {
             onLog("[ERR] Ошибка нативной распаковки: ${e.message}")
         }
     }
 
-    private fun readFully(stream: InputStream, buf: ByteArray): Int {
-        var total = 0
-        while (total < buf.size) {
-            val n = stream.read(buf, total, buf.size - total)
+    private fun readFully(stream: InputStream, buffer: ByteArray, length: Int): Int {
+        var offset = 0
+        while (offset < length) {
+            val n = stream.read(buffer, offset, length - offset)
             if (n <= 0) break
-            total += n
+            offset += n
         }
-        return total
+        return offset
     }
 
-    private fun skipFully(stream: InputStream, bytesToSkip: Long) {
-        var rem = bytesToSkip
-        while (rem > 0) {
-            val skipped = stream.skip(rem)
-            if (skipped <= 0) {
-                if (stream.read() == -1) break
-                rem--
-            } else {
-                rem -= skipped
-            }
+    private fun skipFully(stream: InputStream, bytes: Long) {
+        var remaining = bytes
+        val skipBuf = ByteArray(8192)
+        while (remaining > 0) {
+            val n = stream.read(skipBuf, 0, minOf(skipBuf.size.toLong(), remaining).toInt())
+            if (n <= 0) break
+            remaining -= n
         }
     }
 
-    private fun parseTarString(buf: ByteArray, offset: Int, length: Int): String {
-        var end = offset
-        val max = offset + length
-        while (end < max && buf[end] != 0.toByte()) {
-            end++
+    private fun extractString(buffer: ByteArray, offset: Int, length: Int): String {
+        val sb = StringBuilder()
+        for (i in offset until (offset + length)) {
+            val b = buffer[i]
+            if (b == 0.toByte()) break
+            sb.append(b.toInt().toChar())
         }
-        return String(buf, offset, end - offset, Charsets.UTF_8).trim()
+        return sb.toString().trim()
     }
 
-    private fun parseTarOctal(buf: ByteArray, offset: Int, length: Int): Long {
-        val str = parseTarString(buf, offset, length)
-        if (str.isEmpty()) return 0L
-        return str.toLongOrNull(8) ?: 0L
-    }
-
-    private fun findExecutableRecursive(root: File, names: Set<String>): File? {
+    private fun findWineBinary(root: File): File? {
         if (!root.exists()) return null
-        root.walkTopDown().forEach { f ->
-            if (f.isFile && f.name in names) {
-                return f
-            }
-        }
-        return null
+        val preferred = listOf(
+            File(root, "bin/wine64"),
+            File(root, "bin/wine")
+        )
+        preferred.firstOrNull { it.exists() }?.let { return it }
+        return root.walkTopDown().firstOrNull { it.isFile && (it.name == "wine64" || it.name == "wine") }
     }
 
     private fun findDirectoryRecursive(root: File, dirName: String): File? {
         if (!root.exists()) return null
-        root.walkTopDown().forEach { f ->
-            if (f.isDirectory && f.name == dirName) {
-                return f
-            }
-        }
-        return null
+        return root.walkTopDown().firstOrNull { it.isDirectory && it.name == dirName }
     }
 
     private fun stopEngine() {
