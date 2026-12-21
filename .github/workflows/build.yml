@@ -10,110 +10,107 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
           java-version: '17'
+          distribution: 'temurin'
 
-      - name: Setup Gradle 8.5
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.5'
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
 
-      - name: Cache Official Box64 ARM64 + Wine + DXVK-Sarek
-        id: cache-box64
+      - name: Install Native Build Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build git build-essential python3 curl tar xz-utils jq
+
+      - name: Cache Box64 + Wine + DXVK-Sarek
+        id: cache-runtime
         uses: actions/cache@v4
         with:
           path: |
+            runtime_cache/
             app/src/main/jniLibs/arm64-v8a/libbox64.so
-            app/src/main/assets/deckcore_runtime.tar.xz
-          key: box64-wine-dxvk-dimensity8400-v3
+          key: box64-wine-dxvk-dimensity8400-v4
 
-      - name: Build Official Box64 ARM64 & Package Wine + DXVK-Sarek
-        if: steps.cache-box64.outputs.cache-hit != 'true'
+      - name: Build Box64 & Fetch Wine + DXVK-Sarek
+        if: steps.cache-runtime.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq cmake gcc-aarch64-linux-gnu g++-aarch64-linux-gnu xz-utils git curl jq tar
-          git clone --depth 1 https://github.com/ptitSeb/box64.git /tmp/box64_src
-          mkdir -p /tmp/box64_src/build
-          cd /tmp/box64_src/build
+          mkdir -p runtime_cache/bin runtime_cache/wine runtime_cache/dxvk
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          NDK_PATH=$(find "${ANDROID_HOME}/ndk" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
+          TOOLCHAIN="${NDK_PATH}/build/cmake/android.toolchain.cmake"
+
+          git clone --depth 1 https://github.com/ptitSeb/box64.git box64_src
+          mkdir -p box64_src/build && cd box64_src/build
           cmake .. \
+            -DCMAKE_TOOLCHAIN_FILE="${TOOLCHAIN}" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-29 \
             -DARM_DYNAREC=ON \
-            -DCMAKE_SYSTEM_NAME=Linux \
-            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
-            -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++-11 \
-            -DCMAKE_BUILD_TYPE=Release || \
-          cmake .. \
-            -DARM_DYNAREC=ON \
-            -DCMAKE_SYSTEM_NAME=Linux \
-            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
-            -DCMAKE_BUILD_TYPE=Release
-          make -j$(nproc)
-          BOX64_BIN=$(find /tmp/box64_src -type f -name "box64" | head -n 1)
-          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
-          cp "$BOX64_BIN" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libbox64.so"
-          chmod +x "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libbox64.so"
+            -DCMAKE_BUILD_TYPE=Release \
+            -GNinja
+          ninja -j$(nproc)
+          cp box64 ../../app/src/main/jniLibs/arm64-v8a/libbox64.so
+          cp box64 ../../runtime_cache/bin/box64
+          cd ../..
 
-          mkdir -p /tmp/deckcore_pkg/bin /tmp/deckcore_pkg/conf /tmp/deckcore_pkg/wine /tmp/deckcore_pkg/dxvk
-          cp "$BOX64_BIN" /tmp/deckcore_pkg/bin/box64
-          chmod +x /tmp/deckcore_pkg/bin/box64
+          python3 -c '
+          import urllib.request, json, tarfile, os
 
-          WINE_URL=$(curl -sL https://api.github.com/repos/Kron4ek/Wine-Builds/releases/latest | jq -r '.assets[] | select(.name | test("wine-.*-amd64\\.tar\\.xz$")) | .browser_download_url' | head -n 1)
-          if [ -n "$WINE_URL" ] && [ "$WINE_URL" != "null" ]; then
-            echo "Downloading Wine x86_64 for Box64: $WINE_URL"
-            curl -sL "$WINE_URL" -o /tmp/wine.tar.xz
-            tar -xJf /tmp/wine.tar.xz -C /tmp/deckcore_pkg/wine --strip-components=1
-            rm -f /tmp/wine.tar.xz
-          fi
+          def get_asset_url(repo, keywords):
+              req = urllib.request.Request(
+                  f"https://api.github.com/repos/{repo}/releases?per_page=15",
+                  headers={"User-Agent": "DeckCore-Builder"}
+              )
+              releases = json.loads(urllib.request.urlopen(req).read().decode())
+              for rel in releases:
+                  for asset in rel.get("assets", []):
+                      name = asset["name"].lower()
+                      if all(k in name for k in keywords) and (name.endswith(".tar.xz") or name.endswith(".tar.gz")):
+                          return asset["browser_download_url"], asset["name"]
+              return None, None
 
-          DXVK_URL=$(curl -sL https://api.github.com/repos/pythonlover02/DXVK-Sarek/releases/latest | jq -r '.assets[] | select(.name | test("dxvk-sarek-.*\\.tar\\.gz$")) | .browser_download_url' | head -n 1)
-          if [ -n "$DXVK_URL" ] && [ "$DXVK_URL" != "null" ]; then
-            echo "Downloading DXVK-Sarek for Mali-G720: $DXVK_URL"
-            curl -sL "$DXVK_URL" -o /tmp/dxvk.tar.gz
-            tar -xzf /tmp/dxvk.tar.gz -C /tmp/deckcore_pkg/dxvk --strip-components=1
-            rm -f /tmp/dxvk.tar.gz
-          fi
+          wine_url, wine_name = get_asset_url("Kron4ek/Wine-Builds", ["amd64", "staging"])
+          if not wine_url:
+              wine_url, wine_name = get_asset_url("Kron4ek/Wine-Builds", ["amd64"])
+          print("Downloading Wine:", wine_name, wine_url)
+          urllib.request.urlretrieve(wine_url, "wine.tar.xz")
+          with tarfile.open("wine.tar.xz") as tf:
+              tf.extractall("wine_tmp")
+          sub = os.listdir("wine_tmp")[0]
+          os.system(f"cp -r wine_tmp/{sub}/* runtime_cache/wine/")
 
-          cat << 'EOF' > /tmp/deckcore_pkg/conf/deckcore_env.conf
-          PROFILE=PS5_QUALITY_LITE
-          DXVK_FRAME_RATE=30
-          DXVK_ASYNC=1
-          BOX64_DYNAREC_BIGBLOCK=1
-          BOX64_DYNAREC_STRONGMEM=0
-          BOX64_DYNAREC_FASTNAN=1
-          BOX64_DYNAREC_FASTROUND=1
-          MESA_GL_VERSION_OVERRIDE=4.6
-          EOF
+          dxvk_url, dxvk_name = get_asset_url("pythonlover02/DXVK-Sarek", ["dxvk-sarek"])
+          print("Downloading DXVK-Sarek:", dxvk_name, dxvk_url)
+          urllib.request.urlretrieve(dxvk_url, "dxvk.tar.gz")
+          with tarfile.open("dxvk.tar.gz") as tf:
+              tf.extractall("dxvk_tmp")
+          dsub = os.listdir("dxvk_tmp")[0]
+          os.system(f"cp -r dxvk_tmp/{dsub}/x64/* runtime_cache/dxvk/")
+          '
 
-          mkdir -p "$GITHUB_WORKSPACE/app/src/main/assets"
-          tar -cJf "$GITHUB_WORKSPACE/app/src/main/assets/deckcore_runtime.tar.xz" -C /tmp/deckcore_pkg .
+      - name: Package Runtime Archive into APK Assets
+        run: |
+          mkdir -p app/src/main/assets
+          chmod +x runtime_cache/bin/box64 || true
+          chmod +x runtime_cache/wine/bin/* || true
+          test -f runtime_cache/wine/bin/wine64 || test -f runtime_cache/wine/bin/wine
+          test -f runtime_cache/dxvk/d3d11.dll
+          tar -cJf app/src/main/assets/deckcore_runtime.tar.xz -C runtime_cache .
+          ls -lh app/src/main/assets/deckcore_runtime.tar.xz
+
+      - name: Grant Execute Permission for Gradle
+        run: chmod +x gradlew
 
       - name: Build Debug APK (Full Error Report)
-        run: |
-          set -o pipefail
-          if [ -f "./gradlew" ]; then
-            chmod +x gradlew
-            BUILD_CMD="./gradlew assembleDebug --continue --stacktrace"
-          else
-            BUILD_CMD="gradle assembleDebug --continue --stacktrace"
-          fi
-          if ! $BUILD_CMD 2>&1 | tee /tmp/build_full.log; then
-            echo "========================================================"
-            echo "ВСЕ ОШИБКИ ПРОЕКТА ОДНИМ СПИСКОМ (БЕЗ ПРОКРУТКИ):"
-            echo "========================================================"
-            grep -E "^e: " /tmp/build_full.log || tail -n 45 /tmp/build_full.log
-            echo "========================================================"
-            exit 1
-          fi
+        run: ./gradlew assembleDebug --no-daemon --stacktrace --continue
 
-      - name: Upload DeckCore Engine APK
+      - name: Upload DeckCore Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: DeckCore-v0.2.1-PS5-Build
-          path: app/build/outputs/apk/debug/*.apk
+          name: DeckCore-Engine-Debug
+          path: app/build/outputs/apk/debug/app-debug.apk
